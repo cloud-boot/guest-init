@@ -93,16 +93,62 @@ func TestExecRunnerEchoesOnlyThisRun(t *testing.T) {
 	}
 }
 
-// With no LogDir the output still reaches Out.
+// With no LogDir the program does not run: its output would have nowhere to go.
 func TestExecRunnerNoLogDir(t *testing.T) {
 	needSh(t)
 	var out bytes.Buffer
-	if err := (ExecRunner{Out: &out}).Run(context.Background(), "/bin/sh", "-c", "echo hi"); err != nil {
+	err := (ExecRunner{Out: &out}).Run(context.Background(), "/bin/sh", "-c", "echo hi")
+	if err == nil || !strings.Contains(err.Error(), "no log directory") {
+		t.Fatalf("err = %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("the program ran: %q", out.String())
+	}
+}
+
+// Leftovers that cannot be handled stop the step with an error.
+func TestHostKeysLeftoverErrors(t *testing.T) {
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("needs a directory root cannot write to")
+	}
+	for _, tc := range []struct {
+		name    string
+		keyLeft bool
+	}{{"remove", true}, {"rename", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := setup(t)
+			ssh := filepath.Join(e.dir, "etc/ssh")
+			os.WriteFile(filepath.Join(ssh, ".ssh_host_rsa_key.guest-init.old"), []byte("OLD"), 0o600)
+			if tc.keyLeft {
+				os.WriteFile(filepath.Join(ssh, "ssh_host_rsa_key"), []byte("CUR"), 0o600)
+			}
+			os.Chmod(ssh, 0o500)
+			t.Cleanup(func() { os.Chmod(ssh, 0o755) })
+			if err := e.a.hostKeys(context.Background()); err == nil {
+				t.Fatal("a leftover that could not be handled was ignored")
+			}
+			if n := e.run.count("ssh-keygen"); n != 0 {
+				t.Errorf("ssh-keygen ran %d times", n)
+			}
+		})
+	}
+}
+
+// A leftover restored by a crashed-run cleanup is replaced like any image key.
+func TestHostKeysLeftoverRestoredAndReplaced(t *testing.T) {
+	e := setup(t)
+	ssh := filepath.Join(e.dir, "etc/ssh")
+	os.WriteFile(filepath.Join(ssh, ".ssh_host_rsa_key.guest-init.old"), []byte("OLDRSA"), 0o600)
+	if err := e.a.Apply(context.Background(), data("id-1", "")); err != nil {
 		t.Fatal(err)
 	}
-	if out.String() != "guest-init: [sh] hi\n" {
-		t.Errorf("out = %q", out.String())
+	if got := read(t, filepath.Join(ssh, "ssh_host_ed25519_key")); got != "PRIVATE" {
+		t.Errorf("ed25519 = %q", got)
 	}
+	if _, err := os.Lstat(filepath.Join(ssh, "ssh_host_rsa_key")); err == nil {
+		t.Error("the restored rsa key was kept next to the new ones")
+	}
+	assertNoAside(t, e.dir)
 }
 
 // An unusable log directory is an error, not a silent loss of the output.

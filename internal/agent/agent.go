@@ -63,16 +63,10 @@ const maxEcho = 1 << 20
 // logFile opens the file the child writes to.
 func (r ExecRunner) logFile(name string) (*os.File, error) {
 	if r.LogDir == "" {
-		f, err := os.CreateTemp("", "guest-init-*.log")
-		if err != nil {
-			return nil, err
-		}
-		_ = os.Remove(f.Name())
-		return f, nil
+		return nil, errors.New("no log directory set")
 	}
-	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
-		return nil, err
-	}
+	// A directory that cannot be made is reported by the open below, once.
+	_ = os.MkdirAll(r.LogDir, 0o700)
 	return os.OpenFile(path.Join(r.LogDir, path.Base(name)+".log"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
 }
 
@@ -83,10 +77,9 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error 
 		return fmt.Errorf("log file: %w", err)
 	}
 	defer f.Close()
-	start, err := f.Seek(0, io.SeekEnd)
-	if err != nil {
-		return fmt.Errorf("log file: %w", err)
-	}
+	// Where this run starts in the file. If the position cannot be read the
+	// whole file is echoed, which is noisy and nothing worse.
+	start, _ := f.Seek(0, io.SeekEnd)
 	c := exec.CommandContext(ctx, name, args...)
 	c.Stdout, c.Stderr = f, f
 	runErr := c.Run()
@@ -372,26 +365,23 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 	// A crash in an earlier run can leave files moved aside: put one back when
 	// its key is missing, drop it when a key exists, then look at the directory
 	// again.
-	cleaned := false
+	var names []string
 	for _, e := range es {
 		n := e.Name()
 		if !strings.HasPrefix(n, ".ssh_host_") || !strings.HasSuffix(n, suffix) {
+			names = append(names, n)
 			continue
 		}
 		orig := strings.TrimSuffix(strings.TrimPrefix(n, "."), suffix)
 		if _, err := a.Root.Lstat("/etc/ssh/" + orig); err == nil {
-			err = a.Root.Remove("/etc/ssh/" + n)
-			if err != nil {
+			if err := a.Root.Remove("/etc/ssh/" + n); err != nil {
 				return err
 			}
-		} else if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/"+orig); err != nil {
-			return err
-		}
-		cleaned = true
-	}
-	if cleaned {
-		if es, err = a.Root.ReadDir("/etc/ssh"); err != nil {
-			return err
+		} else {
+			if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/"+orig); err != nil {
+				return err
+			}
+			names = append(names, orig) // back in place: replaced below like any other
 		}
 	}
 	var aside []string
@@ -400,8 +390,7 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 			_ = a.Root.Rename("/etc/ssh/."+n+suffix, "/etc/ssh/"+n)
 		}
 	}
-	for _, e := range es {
-		n := e.Name()
+	for _, n := range names {
 		if strings.HasPrefix(n, "ssh_host_") && (strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_key.pub")) {
 			if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/."+n+suffix); err != nil {
 				restore()
