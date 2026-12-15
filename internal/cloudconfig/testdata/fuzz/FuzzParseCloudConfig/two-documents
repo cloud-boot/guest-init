@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#cloud-config\nhostname: a\n---\nhostname: b\n")

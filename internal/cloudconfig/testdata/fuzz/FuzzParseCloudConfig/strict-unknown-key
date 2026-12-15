@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#cloud-config\npackages: [vim]\nhostname: a\n")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"uuid\":\"abc\",\"public_keys\":null,\"keys\":null,\"meta\":{\"a\":null}}")

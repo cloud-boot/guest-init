@@ -1,0 +1,210 @@
+// Package confine performs file operations that cannot leave a root directory.
+//
+// Every path a caller hands over (a write_files entry, a home directory read
+// from passwd) is untrusted. The root is held as an *os.Root, so a ".." or a
+// symlink that would leave it is refused by the operating system call itself
+// and not by string checks racing against the filesystem. On top of that the
+// final component is never allowed to be a symlink: replacing a link by a file
+// is refused rather than followed.
+package confine
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+)
+
+// ErrSymlink is returned when the final component of a write target is a symlink.
+var ErrSymlink = errors.New("confine: refusing to write through a symlink")
+
+// ErrTooLarge is returned when a read exceeds its cap.
+var ErrTooLarge = errors.New("confine: file exceeds the size cap")
+
+// Root is a directory under which all operations are confined.
+type Root struct {
+	r   *os.Root
+	dir string
+}
+
+// Open opens dir as a confinement root.
+func Open(dir string) (*Root, error) {
+	r, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &Root{r: r, dir: dir}, nil
+}
+
+// Close releases the root.
+func (r *Root) Close() error { return r.r.Close() }
+
+// Dir returns the directory the root was opened on.
+func (r *Root) Dir() string { return r.dir }
+
+// Clean validates an absolute, slash-separated path and returns its cleaned
+// form. A path that is relative, empty, holds a NUL byte or a ".." element is
+// refused outright, not silently repaired: "/a/../b" is a sign of an attack or
+// of a mistake, and neither deserves a guess.
+func Clean(p string) (string, error) {
+	if p == "" || p[0] != '/' {
+		return "", fmt.Errorf("confine: path %q is not absolute", p)
+	}
+	if strings.ContainsRune(p, 0) {
+		return "", errors.New("confine: path holds a NUL byte")
+	}
+	for _, el := range strings.Split(p, "/") {
+		if el == ".." {
+			return "", fmt.Errorf("confine: path %q holds a .. element", p)
+		}
+	}
+	return path.Clean(p), nil
+}
+
+// rel turns a validated absolute path into the name os.Root wants.
+func rel(p string) (string, error) {
+	c, err := Clean(p)
+	if err != nil {
+		return "", err
+	}
+	if c == "/" {
+		return ".", nil
+	}
+	return c[1:], nil
+}
+
+// Abs returns the real filesystem path of an in-root path (for exec).
+func (r *Root) Abs(p string) (string, error) {
+	c, err := Clean(p)
+	if err != nil {
+		return "", err
+	}
+	if r.dir == "/" {
+		return c, nil
+	}
+	return strings.TrimRight(r.dir, "/") + c, nil
+}
+
+// Lstat is os.Lstat inside the root.
+func (r *Root) Lstat(p string) (fs.FileInfo, error) {
+	n, err := rel(p)
+	if err != nil {
+		return nil, err
+	}
+	return r.r.Lstat(n)
+}
+
+// ReadFile reads a regular file, refusing one larger than max bytes.
+func (r *Root) ReadFile(p string, max int64) ([]byte, error) {
+	n, err := rel(p)
+	if err != nil {
+		return nil, err
+	}
+	f, err := r.r.Open(n)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%w: %s (cap %d)", ErrTooLarge, p, max)
+	}
+	return b, nil
+}
+
+// ReadDir lists a directory.
+func (r *Root) ReadDir(p string) ([]fs.DirEntry, error) {
+	n, err := rel(p)
+	if err != nil {
+		return nil, err
+	}
+	d, err := r.r.Open(n)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.ReadDir(-1)
+}
+
+// MkdirAll creates a directory chain.
+func (r *Root) MkdirAll(p string, perm fs.FileMode) error {
+	n, err := rel(p)
+	if err != nil {
+		return err
+	}
+	return r.r.MkdirAll(n, perm)
+}
+
+// Remove deletes a file.
+func (r *Root) Remove(p string) error {
+	n, err := rel(p)
+	if err != nil {
+		return err
+	}
+	return r.r.Remove(n)
+}
+
+// Chown changes ownership without following a final symlink.
+func (r *Root) Chown(p string, uid, gid int) error {
+	n, err := rel(p)
+	if err != nil {
+		return err
+	}
+	return r.r.Lchown(n, uid, gid)
+}
+
+// WriteFile atomically replaces p with data: parents are created (0755), the
+// bytes go to a temporary sibling, then are renamed over the target. A target
+// that is a symlink or a directory is refused.
+func (r *Root) WriteFile(p string, data []byte, perm fs.FileMode) error {
+	n, err := rel(p)
+	if err != nil {
+		return err
+	}
+	if n == "." {
+		return errors.New("confine: cannot write the root itself")
+	}
+	if fi, err := r.r.Lstat(n); err == nil {
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", ErrSymlink, p)
+		}
+		if fi.IsDir() {
+			return fmt.Errorf("confine: %s is a directory", p)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if dir := path.Dir(n); dir != "." {
+		if err := r.r.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	tmp := path.Join(path.Dir(n), "."+path.Base(n)+".guest-init.tmp")
+	_ = r.r.Remove(tmp)
+	f, err := r.r.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		// OpenFile applies the umask; make the mode exact.
+		werr = r.r.Chmod(tmp, perm)
+	}
+	if werr == nil {
+		werr = r.r.Rename(tmp, n)
+	}
+	if werr != nil {
+		_ = r.r.Remove(tmp)
+	}
+	return werr
+}

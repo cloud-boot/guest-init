@@ -1,0 +1,30 @@
+#!/bin/ksh
+#
+# rc.d(8) script for guest-init, the first-boot agent.
+# Install as /etc/rc.d/guest_init, then: rcctl enable guest_init
+# (rcctl appends it to pkg_scripts, so it runs after the base daemons).
+
+daemon="/usr/local/sbin/guest-init"
+daemon_flags="run"
+
+. /etc/rc.d/rc.subr
+
+# Not a daemon: run once, in the foreground, and log to the console so that
+# the host-key block reaches the serial console / Nova console-log.
+rc_bg=NO
+rc_reload=NO
+
+rc_start() {
+	${rcexec} "${daemon} ${daemon_flags} ${daemon_flags_extra} >/dev/console 2>&1"
+}
+
+rc_check() {
+	# One-shot: there is no process to look for.
+	return 1
+}
+
+rc_stop() {
+	return 0
+}
+
+rc_cmd $1
