@@ -1,6 +1,6 @@
 module github.com/cloud-boot/guest-init
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-filesystems/fat32 v0.15.1
