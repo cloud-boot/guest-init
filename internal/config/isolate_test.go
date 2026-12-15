@@ -149,6 +149,20 @@ func TestIsolatedInputCaps(t *testing.T) {
 	}
 }
 
+// A result with neither an error nor a config is refused, not dereferenced.
+func TestIsolatedEmptyResultIsRefused(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("an empty result was used: %v", r)
+		}
+	}()
+	withChild(t, ChildSpec{Exe: "/bin/echo", Args: []string{"{}"}, Timeout: 5 * time.Second, MaxOutput: 1 << 20})
+	c, err := ParseIsolated([]byte("#guest-init\n"), nil)
+	if err == nil || c != nil || !strings.Contains(err.Error(), "no result") {
+		t.Errorf("an empty result gave %v, %v", c, err)
+	}
+}
+
 func TestHelpersClipAndNote(t *testing.T) {
 	if got := clip(strings.Repeat("x", maxChildNote+1)); len(got) != maxChildNote {
 		t.Errorf("clip over the cap kept %d bytes", len(got))
