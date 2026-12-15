@@ -94,12 +94,16 @@ the next boot; a new instance id runs everything again. With --root other than
 	return cmd
 }
 
+// absPath is filepath.Abs; a variable so a test can make it fail (it only
+// fails when the working directory is gone).
+var absPath = filepath.Abs
+
 func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 	ctx, stop := context.WithCancel(cmd.Context())
 	defer stop()
 	out := cmd.OutOrStdout()
 
-	absRoot, err := filepath.Abs(o.root)
+	absRoot, err := absPath(o.root)
 	if err != nil {
 		return err
 	}

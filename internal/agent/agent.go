@@ -68,6 +68,14 @@ func (a *Agent) state() string {
 	return a.StateDir
 }
 
+// geteuid is a seam: the ownership step only runs as root, and a test must be
+// able to reach it (and its failure) without being root.
+var geteuid = os.Geteuid
+
+// rootAbs is a seam: Abs cannot fail on a path WriteFile just accepted, so the
+// guard after it can only be exercised by injecting the failure.
+var rootAbs = (*confine.Root).Abs
+
 func (a *Agent) logf(f string, v ...any) { fmt.Fprintf(a.Out, "guest-init: "+f+"\n", v...) }
 
 func (a *Agent) done(id, action string) bool {
@@ -342,7 +350,7 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	if err := a.Root.WriteFile(file, []byte(out), 0o600); err != nil {
 		return err
 	}
-	if os.Geteuid() == 0 {
+	if geteuid() == 0 {
 		for _, p := range []string{dir, file} {
 			if err := a.Root.Chown(p, acc.uid, acc.gid); err != nil {
 				return err
@@ -377,7 +385,7 @@ func (a *Agent) runScript(ctx context.Context, id string, script []byte) error {
 	if err := a.Root.WriteFile(p, script, 0o700); err != nil {
 		return err
 	}
-	abs, err := a.Root.Abs(p)
+	abs, err := rootAbs(a.Root, p)
 	if err != nil {
 		return err
 	}
