@@ -75,9 +75,6 @@ func valueSize(v cty.Value, max int64) int64 {
 	var n int64
 	var walk func(cty.Value)
 	walk = func(v cty.Value) {
-		if n > max {
-			return
-		}
 		n += valueOverhead / 8
 		if v.IsNull() || !v.IsKnown() {
 			return
@@ -116,14 +113,15 @@ func (e metered) Variables() []hcl.Traversal { return e.vars }
 
 func (e metered) Value(ctx *hcl.EvalContext) (cty.Value, hcl.Diagnostics) {
 	v, diags := e.Expression.Value(ctx)
-	if diags.HasErrors() {
-		return v, diags
-	}
+	// An erroring expression yields an unknown value: charged like any other,
+	// the error itself is returned either way.
 	if err := e.m.chargeValue(v, "expression"); err != nil {
-		return cty.DynamicVal, hcl.Diagnostics{{
+		// The oversized value is dropped: whoever evaluates next must not
+		// build on it.
+		return cty.DynamicVal, append(diags, &hcl.Diagnostic{
 			Severity: hcl.DiagError, Summary: "Evaluation budget exceeded", Detail: err.Error(),
 			Subject: e.Expression.Range().Ptr(),
-		}}
+		})
 	}
 	return v, diags
 }
@@ -208,18 +206,17 @@ func guard(name string, f function.Function, m *meter) function.Function {
 // their arguments, from the arguments alone.
 func precheck(name string, args []cty.Value, m *meter) error {
 	size := func(v cty.Value) int64 { return valueSize(v, MaxValueBytes+1) }
-	str := func(i int) (string, bool) {
+	// A missing, unknown or non-string argument reads as "" (and a non-number
+	// as 0): the function then fails on its own type check, or is cheap.
+	str := func(i int) string {
 		if i < len(args) && args[i].IsKnown() && !args[i].IsNull() && args[i].Type() == cty.String {
-			return args[i].AsString(), true
+			return args[i].AsString()
 		}
-		return "", false
+		return ""
 	}
 	switch name {
 	case "format", "formatlist":
-		spec, ok := str(0)
-		if !ok {
-			return nil
-		}
+		spec := str(0)
 		width, err := formatWidths(spec)
 		if err != nil {
 			return fmt.Errorf("%s: %w", name, err)
@@ -253,28 +250,27 @@ func precheck(name string, args []cty.Value, m *meter) error {
 		}
 		return m.room(prod*valueOverhead, "setproduct()")
 	case "replace", "regex_replace":
-		s, ok1 := str(0)
-		old, ok2 := str(1)
-		nw, ok3 := str(2)
-		if ok1 && ok2 && ok3 {
-			n := int64(len(s))/int64(max(len(old), 1)) + 1
-			return m.room(n*int64(len(nw))+int64(len(s)), name+"()")
-		}
+		s, old, nw := str(0), str(1), str(2)
+		n := int64(len(s))/int64(max(len(old), 1)) + 1
+		return m.room(n*int64(len(nw))+int64(len(s)), name+"()")
 	case "indent":
-		if s, ok := str(1); ok && args[0].IsKnown() && !args[0].IsNull() && args[0].Type() == cty.Number {
-			n, _ := args[0].AsBigFloat().Int64()
-			return m.room(n*int64(strings.Count(s, "\n")+1)+int64(len(s)), "indent()")
+		var n int64
+		if args[0].IsKnown() && !args[0].IsNull() && args[0].Type() == cty.Number {
+			n, _ = args[0].AsBigFloat().Int64()
 		}
+		// Clamped first: the product of two unbounded numbers can wrap.
+		n = min(max(n, 0), MaxValueBytes+1)
+		s := str(1)
+		return m.room(n*int64(strings.Count(s, "\n")+1)+int64(len(s)), "indent()")
 	case "join":
-		if sep, ok := str(0); ok {
-			est := int64(0)
-			for _, a := range args[1:] {
-				if a.IsKnown() && !a.IsNull() && a.CanIterateElements() {
-					est += int64(len(sep))*int64(a.LengthInt()) + size(a)
-				}
+		sep := str(0)
+		est := int64(0)
+		for _, a := range args[1:] {
+			if a.IsKnown() && !a.IsNull() && a.CanIterateElements() {
+				est += int64(len(sep))*int64(a.LengthInt()) + size(a)
 			}
-			return m.room(est, "join()")
 		}
+		return m.room(est, "join()")
 	}
 	return nil
 }

@@ -102,6 +102,8 @@ func TestFunctionGuards(t *testing.T) {
 		"indent":             {`indent(100000000, "a\nb")`, "budget"},
 		"join":               {`join(local.big, range(100))`, "budget"},
 		"value too large":    {`"` + strings.Repeat("${local.big}", 40) + `"`, "budget"},
+		"output only":        {`length(concat([local.b2], [local.b2]))`, "budget"},
+		"function error":     {`jsondecode("{")`, "jsondecode"},
 		"total":              {`"` + strings.Repeat("${local.b2}", 18) + `"`, "budget"},
 	}
 	for name, c := range cases {
@@ -123,6 +125,10 @@ func TestFunctionGuardsAllow(t *testing.T) {
 		`join(",", ["a", "b"])`,
 		`replace("a.b.c", ".", "-")`,
 		`indent(2, "a\nb")`,
+		`indent(0, "a")`,
+		`join("", ["a"])`,
+		`replace("abc", "", "x")`,
+		`regex_replace("abc", "b", "xx")`,
 		`length(setproduct(range(64), range(64)))`,
 	}
 	for _, expr := range cases {
@@ -184,8 +190,29 @@ func TestValueSize(t *testing.T) {
 			t.Errorf("%s: size %d, want at least %d", c.name, got, c.min)
 		}
 	}
-	if valueSize(cty.NullVal(cty.String), 1<<30) == 0 || valueSize(cty.UnknownVal(cty.String), 1<<30) == 0 {
-		t.Error("null and unknown values are free")
+	// A null or unknown value costs its overhead only, and is never read.
+	for name, v := range map[string]cty.Value{
+		"null string":     cty.NullVal(cty.String),
+		"unknown string":  cty.UnknownVal(cty.String),
+		"null list":       cty.NullVal(cty.List(cty.String)),
+		"unknown object":  cty.UnknownVal(cty.EmptyObject),
+		"null in a tuple": cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.UnknownVal(cty.Number)}),
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: valueSize panicked: %v", name, r)
+				}
+			}()
+			got := valueSize(v, 1<<30)
+			want := int64(valueOverhead / 8)
+			if v.Type().IsTupleType() {
+				want *= 3
+			}
+			if got != want {
+				t.Errorf("%s: size %d, want %d", name, got, want)
+			}
+		}()
 	}
 	// A big collection stops at the bound instead of walking it all.
 	elems := make([]cty.Value, 1000)
