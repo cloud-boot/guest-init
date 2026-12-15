@@ -31,7 +31,16 @@ func mustParse(t *testing.T, in string) *Config {
 
 func mustRefuse(t *testing.T, in, want string) {
 	t.Helper()
-	_, err := Parse([]byte(in), inst())
+	var err error
+	func() {
+		// A refusal is an error, never a crash: a panic is a defect, reported as one.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("Parse panicked instead of refusing: %v", r)
+			}
+		}()
+		_, err = Parse([]byte(in), inst())
+	}()
 	if err == nil {
 		t.Fatalf("accepted, want error containing %q", want)
 	}
@@ -234,6 +243,9 @@ func TestRefusals(t *testing.T) {
 		{"run string", hdr + "run = [\"echo hi\"]\n", "list of string required"},
 		{"run empty argv", hdr + "run = [[]]\n", "1..1024 arguments"},
 		{"run empty program", hdr + "run = [[\"\"]]\n", "empty program name"},
+		{"locals with a label", hdr + "locals \"x\" {\n a = 1\n}\n", "Extraneous label"},
+		{"locals with a nested block", hdr + "locals {\n a = 1\n b {\n }\n}\n", "Unexpected"},
+		{"local that fails to evaluate", hdr + "locals {\n a = nosuchfn()\n}\nhostname = \"h\"\n", "unknown function"},
 		{"syntax", hdr + "hostname = \n", "user-data:2"},
 		{"unterminated string", hdr + "hostname = \"abc\n", "user-data:2"},
 		{"bad base64", hdr + "hostname = base64decode(\"!!\")\n", "base64"},
@@ -392,9 +404,16 @@ func TestValidKey(t *testing.T) {
 		t.Error(err)
 	}
 	for _, k := range []string{"", "ssh-ed25519", goodKey + "\nssh-rsa AAAA", "rsa-foo AAAA x", "ssh-ed25519 !!!"} {
-		if ValidKey(k) == nil {
-			t.Errorf("accepted %q", k)
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("ValidKey(%q) panicked: %v", k, r)
+				}
+			}()
+			if ValidKey(k) == nil {
+				t.Errorf("accepted %q", k)
+			}
+		}()
 	}
 	k := "ssh-ed25519 " + strings.Repeat("A", 16384-len("ssh-ed25519 "))
 	if err := ValidKey(k); err != nil {
