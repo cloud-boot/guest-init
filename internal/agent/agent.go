@@ -581,11 +581,7 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	// that swaps ~/.ssh for a link to /root/.ssh cannot redirect a root-owned
 	// read, write or chown; the kernel refuses the escape (os.Root). The checks
 	// stay as a clearer refusal of links that remain inside the home.
-	abs, err := a.Root.Abs(acc.home)
-	if err != nil {
-		return err
-	}
-	hr, err := confine.Open(abs)
+	hr, err := a.Root.Sub(acc.home)
 	if err != nil {
 		return err
 	}

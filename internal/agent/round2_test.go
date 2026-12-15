@@ -169,6 +169,54 @@ func assertNoAside(t *testing.T, dir string) {
 	}
 }
 
+func TestConfineSub(t *testing.T) {
+	dir := t.TempDir()
+	r, err := confine.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	os.MkdirAll(filepath.Join(dir, "h/x"), 0o755)
+	os.WriteFile(filepath.Join(dir, "f"), []byte("F"), 0o644)
+	s, err := r.Sub("/h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.Lstat("/x"); err != nil {
+		t.Error(err)
+	}
+	if _, err := r.Sub("h"); err == nil {
+		t.Error("relative path accepted")
+	}
+	if _, err := r.Sub("/f"); err == nil {
+		t.Error("a file opened as a root")
+	}
+}
+
+// A home that is not a directory is an error, not a write elsewhere.
+func TestHomeNotADirectory(t *testing.T) {
+	e := setup(t)
+	os.RemoveAll(filepath.Join(e.dir, "home/openbsd"))
+	os.WriteFile(filepath.Join(e.dir, "home/openbsd"), []byte("x"), 0o644)
+	if err := e.a.installKeys("openbsd", []string{key1}); err == nil {
+		t.Fatal("a file home was accepted")
+	}
+}
+
+// The in-progress record cannot be written: the step is marked but must not run.
+func TestRunningRecordWriteFailureDoesNotRun(t *testing.T) {
+	e := setup(t)
+	state := filepath.Join(e.dir, "var/lib/guest-init/id-1")
+	if err := os.MkdirAll(filepath.Join(state, "user-data-script.running"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, e.a.Apply(context.Background(), data("id-1", "#!/bin/sh\ntrue\n")), "user-data-script: running record:")
+	if n := e.run.count(filepath.Join(state, "user-data.sh")); n != 0 {
+		t.Errorf("the script ran %d times", n)
+	}
+}
+
 func TestConfineRename(t *testing.T) {
 	dir := t.TempDir()
 	r, err := confine.Open(dir)

@@ -39,6 +39,16 @@ func Open(dir string) (*Root, error) {
 	return &Root{r: r, dir: dir}, nil
 }
 
+// Sub opens the directory p of the root as a root of its own: later operations
+// are relative to that directory and cannot leave it, whatever is swapped above.
+func (r *Root) Sub(p string) (*Root, error) {
+	abs, err := r.Abs(p)
+	if err != nil {
+		return nil, err
+	}
+	return Open(abs)
+}
+
 // Close releases the root.
 func (r *Root) Close() error { return r.r.Close() }
 
