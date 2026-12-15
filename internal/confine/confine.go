@@ -42,19 +42,16 @@ func Open(dir string) (*Root, error) {
 // Sub opens the directory p of the root as a root of its own: later operations
 // are relative to that directory and cannot leave it, whatever is swapped above.
 func (r *Root) Sub(p string) (*Root, error) {
-	name, err := rel(p)
+	// Abs validates p (the one home of that check); rel cannot then fail.
+	abs, err := r.Abs(p)
 	if err != nil {
 		return nil, err
 	}
+	name, _ := rel(p)
 	// Opened THROUGH the parent root, never from a host path: an absolute
 	// symlink on the way is resolved against the parent, not the host.
 	sub, err := r.r.OpenRoot(name)
 	if err != nil {
-		return nil, err
-	}
-	abs, err := r.Abs(p)
-	if err != nil {
-		sub.Close()
 		return nil, err
 	}
 	return &Root{r: sub, dir: abs}, nil
