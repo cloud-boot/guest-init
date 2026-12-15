@@ -201,7 +201,7 @@ func TestValueSize(t *testing.T) {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					t.Errorf("%s: valueSize panicked: %v", name, r)
+					t.Errorf("%s: valueSize read a value it must not: %v", name, r)
 				}
 			}()
 			got := valueSize(v, 1<<30)

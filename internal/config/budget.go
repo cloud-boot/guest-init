@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -190,14 +191,9 @@ func guard(name string, f function.Function, m *meter) function.Function {
 			if err := precheck(name, args, m); err != nil {
 				return cty.NilVal, err
 			}
+			// A failed call yields NilVal, which is null: charged as nothing.
 			v, err := f.Call(args)
-			if err != nil {
-				return cty.NilVal, err
-			}
-			if err := m.chargeValue(v, name+"()"); err != nil {
-				return cty.NilVal, err
-			}
-			return v, nil
+			return v, errors.Join(err, m.chargeValue(v, name+"()"))
 		},
 	})
 }
