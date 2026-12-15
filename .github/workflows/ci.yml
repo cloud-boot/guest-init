@@ -3,8 +3,9 @@ name: CI
 on:
   push:
     branches: [main]
+  # Every pull request, whatever its base: a PR stacked on a feature
+  # branch must be tested too, or a wait on it sees no run at all.
   pull_request:
-    branches: [main, 'feat/**']
 
 permissions:
   contents: read
