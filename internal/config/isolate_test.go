@@ -87,6 +87,20 @@ func TestIsolatedMatchesParse(t *testing.T) {
 	}
 }
 
+// A result with neither an error nor a config is refused, not dereferenced.
+func TestIsolatedEmptyResultIsRefused(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("an empty result was used: %v", r)
+		}
+	}()
+	withChild(t, ChildSpec{Exe: "/bin/echo", Args: []string{"{}"}, Timeout: 5 * time.Second, MaxOutput: 1 << 20})
+	c, err := ParseIsolated([]byte("#guest-init\n"), nil)
+	if err == nil || c != nil || !strings.Contains(err.Error(), "no result") {
+		t.Errorf("an empty result gave %v, %v", c, err)
+	}
+}
+
 func TestIsolatedChildFailures(t *testing.T) {
 	const doc = "#guest-init\n"
 	cpuWant, cpuMax := "evaluator failed", 8*time.Second
@@ -146,20 +160,6 @@ func TestIsolatedInputCaps(t *testing.T) {
 	d := &datasource.Data{Meta: datasource.Meta{Name: strings.Repeat("a", MaxChildInput)}}
 	if _, err := ParseIsolated([]byte("#guest-init\n"), d); err == nil || !strings.Contains(err.Error(), "instance data") {
 		t.Errorf("instance data over the cap gave %v", err)
-	}
-}
-
-// A result with neither an error nor a config is refused, not dereferenced.
-func TestIsolatedEmptyResultIsRefused(t *testing.T) {
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("an empty result was used: %v", r)
-		}
-	}()
-	withChild(t, ChildSpec{Exe: "/bin/echo", Args: []string{"{}"}, Timeout: 5 * time.Second, MaxOutput: 1 << 20})
-	c, err := ParseIsolated([]byte("#guest-init\n"), nil)
-	if err == nil || c != nil || !strings.Contains(err.Error(), "no result") {
-		t.Errorf("an empty result gave %v, %v", c, err)
 	}
 }
 
