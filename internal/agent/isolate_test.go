@@ -99,3 +99,81 @@ func TestDocumentEvaluatedByChild(t *testing.T) {
 		t.Errorf("myname = %q, want the document's hostname", got)
 	}
 }
+
+// A failed run command records config.failed but leaves the document
+// evaluable: when the hostname step must be retried at the next boot, it still
+// sees the document's hostname (it must not fall back to the metadata name).
+func TestRunFailureLeavesDocumentEvaluable(t *testing.T) {
+	e := setup(t)
+	e.run.fail = "/bin/false"
+	doc := "#guest-init\nhostname = \"web\"\nrun = [[\"/bin/false\"]]\n"
+	err := e.a.Apply(context.Background(), data("id-1", doc))
+	mustContain(t, err, "config")
+	st := filepath.Join(e.dir, "var/lib/guest-init/id-1")
+	if _, err := os.Stat(filepath.Join(st, "config.failed")); err != nil {
+		t.Fatalf("config.failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(st, "config.evalfailed")); err == nil {
+		t.Fatal("a failed run command was recorded as a failed evaluation")
+	}
+	for _, f := range []string{filepath.Join(st, "hostname"), filepath.Join(e.dir, "etc/myname")} {
+		if err := os.Remove(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.a.Apply(context.Background(), data("id-1", doc))
+	if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "web\n" {
+		t.Errorf("myname at the second boot = %q, want the document's hostname", got)
+	}
+}
+
+// Only a refusal is final at once; any other evaluator failure is tried once
+// more in the same boot, then recorded.
+func TestEvaluatorRetry(t *testing.T) {
+	transient := errors.New("config: evaluator did not finish in 8s, killed")
+	run := func(t *testing.T, fn func(call int) (*config.Config, error)) (calls int, e *env) {
+		t.Helper()
+		old := parseConfig
+		parseConfig = func([]byte, *datasource.Data) (*config.Config, error) {
+			calls++
+			return fn(calls)
+		}
+		t.Cleanup(func() { parseConfig = old })
+		e = setup(t)
+		e.a.Apply(context.Background(), data("id-1", "#guest-init\nhostname = \"web\"\n"))
+		return calls, e
+	}
+	evalFailed := func(e *env) bool {
+		_, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/config.evalfailed"))
+		return err == nil
+	}
+	t.Run("transient then ok", func(t *testing.T) {
+		calls, e := run(t, func(n int) (*config.Config, error) {
+			if n == 1 {
+				return nil, transient
+			}
+			return &config.Config{Hostname: "web"}, nil
+		})
+		if calls != 2 || evalFailed(e) {
+			t.Errorf("calls=%d evalfailed=%v", calls, evalFailed(e))
+		}
+		if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "web\n" {
+			t.Errorf("myname = %q", got)
+		}
+	})
+	t.Run("transient twice", func(t *testing.T) {
+		calls, e := run(t, func(int) (*config.Config, error) { return nil, transient })
+		if calls != 2 || !evalFailed(e) {
+			t.Errorf("calls=%d evalfailed=%v", calls, evalFailed(e))
+		}
+	})
+	t.Run("refusal", func(t *testing.T) {
+		calls, e := run(t, func(int) (*config.Config, error) {
+			_, err := config.ParseIsolated(make([]byte, config.MaxInput+1), nil)
+			return nil, err
+		})
+		if calls != 1 || !evalFailed(e) {
+			t.Errorf("calls=%d evalfailed=%v", calls, evalFailed(e))
+		}
+	})
+}

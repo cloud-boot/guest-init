@@ -232,11 +232,19 @@ prints later goes on landing in the log file.
   killed by PID. The parent reads at most 48 MiB from it and validates the
   result again as it validated the document. A child that crashes, hangs, is
   killed or writes garbage is an ordinary refusal. A document that fails to
-  evaluate, for any reason, costs the `config` step alone: it is recorded in
-  `config.failed` BEFORE the metadata steps run (a kill of the agent during them
-  cannot make the next boot evaluate the document again), the hostname, host
-  keys and authorized keys from the metadata are still applied, and a later
-  boot does not evaluate the document again.
+  evaluate costs the `config` step alone: it is recorded in `config.failed`
+  and `config.evalfailed` BEFORE the metadata steps run (a kill of the agent
+  during them cannot make the next boot evaluate the document again), the
+  hostname, host keys and authorized keys from the metadata are still applied,
+  and a later boot does not evaluate the document again. A `run` command that
+  fails writes `config.failed` only: the document stays evaluable, so a
+  hostname or key step retried at the next boot still sees it. A document the
+  evaluator refuses (invalid, over a limit) is final at once. A failure that
+  may be transient (the child cannot start, times out, is killed or writes
+  garbage) is retried once in the same boot before it is recorded, so the
+  evaluation adds at most 2 x (8 s + 1 s pipe grace) = 18 s to a boot.
+  CI runs the tests on a real OpenBSD 7.9 VM (`openbsd` job), where
+  RLIMIT_DATA counts anonymous mappings.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,

@@ -203,6 +203,12 @@ func (a *Agent) failedPath(id, action string) string {
 	return path.Join(a.state(), id, action+".failed")
 }
 
+// evalFailedPath records that the evaluation of the document failed, which no
+// later boot repeats.
+func (a *Agent) evalFailedPath(id string) string {
+	return path.Join(a.state(), id, "config.evalfailed")
+}
+
 func (a *Agent) runningPath(id, action string) string {
 	return path.Join(a.state(), id, action+".running")
 }
@@ -238,14 +244,22 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		// hostname, the keys and the config step are all done, a later boot
 		// does not evaluate it again. A document that fails to evaluate costs
 		// the config step alone: the metadata-driven steps below still run.
-		// A document whose evaluation failed is not evaluated again either: the
-		// failure is recorded and never replayed, so a document that hangs or
-		// kills its evaluator costs one boot, not every boot.
-		_, failedErr := a.Root.Lstat(a.failedPath(id, "config"))
-		if failedErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
+		// A document whose EVALUATION failed (config.evalfailed; a run command
+		// failing leaves the document evaluable) is not evaluated again: a
+		// document that hangs or kills its evaluator costs one boot, not every
+		// boot. A refusal is final at once; any other failure of the evaluator
+		// (spawn, timeout, kill) is tried once more in this boot first, as it
+		// may be a loaded machine. Worst case: two evaluations of Child.Timeout
+		// plus the pipe grace each.
+		_, evalErr := a.Root.Lstat(a.evalFailedPath(id))
+		if evalErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
 			var err error
-			if cc, err = parseConfig(ud, d); err != nil {
-				ccErr = err
+			if cc, err = parseConfig(ud, d); err != nil && !config.IsRefusal(err) {
+				a.logf("config: the evaluator failed (%v), trying once more", err)
+				cc, err = parseConfig(ud, d)
+			}
+			if err != nil {
+				cc, ccErr = nil, err
 			}
 		}
 	default:
@@ -327,6 +341,9 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	// the steps below (a kill, rc.d's daemon_timeout), the next boot finds the
 	// failure and does not evaluate the document again.
 	if ccErr != nil {
+		if werr := a.Root.WriteFile(a.evalFailedPath(id), []byte("evaluation failed; see config.failed\n"), 0o600); werr != nil {
+			errs = append(errs, fmt.Errorf("config: evaluation record: %w", werr))
+		}
 		step("config", true, func() error { return ccErr })
 	}
 	step("hostname", false, func() error { return a.hostname(d, cc) })

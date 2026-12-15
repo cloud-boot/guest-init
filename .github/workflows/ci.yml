@@ -58,6 +58,47 @@ jobs:
       - run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: govulncheck ./...
 
+  # The evaluator child runs under RLIMIT_DATA, which OpenBSD counts against
+  # anonymous mmap: run the real tests (bombs, isolation, agent) on a real
+  # OpenBSD VM. The test binaries are built on the runner; the VM only runs them.
+  openbsd:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: cpa.sh {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: build the test binaries for openbsd/amd64
+        shell: bash
+        env:
+          GOOS: openbsd
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p bin
+          go test -c -o bin/config.test ./internal/config
+          go test -c -o bin/agent.test ./internal/agent
+          go test -c -o bin/guest-init.test ./cmd/guest-init
+      - name: start the OpenBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        with:
+          operating_system: openbsd
+          version: '7.9'
+          architecture: x86-64
+          sync_files: runner-to-vm
+      - name: tests
+        run: |
+          uname -a
+          (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
+          (cd internal/agent && ../../bin/agent.test -test.count=1)
+          (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+
   cross-build:
     runs-on: ubuntu-latest
     strategy:

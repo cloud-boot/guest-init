@@ -68,12 +68,29 @@ type result struct {
 	Config *Config `json:",omitempty"`
 }
 
+// A refusal is the document being refused (by the evaluator or by the checks
+// here): the same document is refused again, so it is final. Any other error of
+// ParseIsolated (the child could not start, timed out, was killed, wrote
+// garbage) may be transient on a loaded machine.
+type refusal struct{ err error }
+
+func (r *refusal) Error() string { return r.err.Error() }
+func (r *refusal) Unwrap() error { return r.err }
+
+func refuse(err error) error { return &refusal{err} }
+
+// IsRefusal reports whether err is a deterministic refusal of the document.
+func IsRefusal(err error) bool {
+	var r *refusal
+	return errors.As(err, &r)
+}
+
 // ParseIsolated is Parse run in a child process under kernel limits. Whatever
 // the child does (crash, hang, be killed, write garbage or too much) comes back
 // as an error, and a result is validated again here: the child is not trusted.
 func ParseIsolated(b []byte, d *datasource.Data) (*Config, error) {
 	if len(b) > MaxInput {
-		return nil, fmt.Errorf("config: %d bytes exceeds the %d cap", len(b), MaxInput)
+		return nil, refuse(fmt.Errorf("config: %d bytes exceeds the %d cap", len(b), MaxInput))
 	}
 	env := envelope{Doc: b}
 	if d != nil {
@@ -81,7 +98,7 @@ func ParseIsolated(b []byte, d *datasource.Data) (*Config, error) {
 	}
 	in, _ := json.Marshal(env) // strings, bytes and a string map: cannot fail
 	if len(in) > MaxChildInput {
-		return nil, fmt.Errorf("config: instance data is %d bytes, over the %d cap", len(in), MaxChildInput)
+		return nil, refuse(fmt.Errorf("config: instance data is %d bytes, over the %d cap", len(in), MaxChildInput))
 	}
 	exe := Child.Exe
 	if exe == "" {
@@ -114,7 +131,7 @@ func ParseIsolated(b []byte, d *datasource.Data) (*Config, error) {
 		return nil, fmt.Errorf("config: evaluator wrote an unreadable result: %v", err)
 	}
 	if r.Error != "" {
-		return nil, errors.New(clip(r.Error))
+		return nil, refuse(errors.New(clip(r.Error)))
 	}
 	if r.Config == nil {
 		return nil, errors.New("config: evaluator wrote no result")
@@ -140,7 +157,7 @@ func revalidate(c *Config) (*Config, error) {
 	}
 	out, err := build(&dc)
 	if err != nil {
-		return nil, fmt.Errorf("config: evaluator result: %w", err)
+		return nil, refuse(fmt.Errorf("config: evaluator result: %w", err))
 	}
 	return out, nil
 }

@@ -60,6 +60,9 @@ func TestIsolatedKilledChildIsAnError(t *testing.T) {
 	if err == nil || c != nil || !strings.Contains(err.Error(), "evaluator failed") {
 		t.Fatalf("a killed child gave %v, %v", c, err)
 	}
+	if IsRefusal(err) {
+		t.Errorf("a killed child is not a refusal: %v", err)
+	}
 }
 
 // What the child returns is what Parse returns, errors included. It runs before
@@ -83,6 +86,9 @@ func TestIsolatedMatchesParse(t *testing.T) {
 		_, gerr := ParseIsolated([]byte(bad), d)
 		if werr == nil || gerr == nil || werr.Error() != gerr.Error() {
 			t.Errorf("%q: Parse: %v; ParseIsolated: %v", bad, werr, gerr)
+		}
+		if !IsRefusal(gerr) {
+			t.Errorf("%q: %v is not a refusal", bad, gerr)
 		}
 	}
 }
@@ -153,6 +159,8 @@ func TestIsolatedInputCaps(t *testing.T) {
 	withChild(t, ChildSpec{Exe: "/nonexistent/evaluator", Timeout: time.Second, MaxOutput: 1 << 10})
 	if _, err := ParseIsolated(make([]byte, MaxInput+1), nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("a document over the cap gave %v", err)
+	} else if !IsRefusal(err) {
+		t.Errorf("a document over the cap is a refusal, got %v", err)
 	}
 	if _, err := ParseIsolated(make([]byte, MaxInput), nil); err == nil || strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("a document at the cap gave %v, want the child to be started", err)
