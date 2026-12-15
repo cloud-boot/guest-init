@@ -43,37 +43,57 @@ type Runner interface {
 // child prints is prefixed with "guest-init: [<program>] ", so that no child
 // can print a line that begins with the host key block markers on a console
 // shared with the agent (a script could otherwise forge the block).
+//
+// The child gets a file, not a pipe, for stdout and stderr: no pipe and no copy
+// goroutine exist, so Run returns as soon as the program itself exits, and a
+// background process it started (`rcctl start x`, `nohup d &`) keeps a valid
+// descriptor: it is never given a SIGPIPE, and what it writes later goes on
+// landing in the log file. After the program exits, the bytes it wrote during
+// the run are read back from the file and printed on Out.
 type ExecRunner struct {
 	Out io.Writer
-	// WaitDelay bounds how long Run waits, after the program exited (or was
-	// killed), for the output pipe to close. Without it a background process
-	// the program left behind (`rcctl start x`, `nohup d &`) holds the pipe
-	// and boot hangs until that process exits. Zero means DefaultWaitDelay.
-	WaitDelay time.Duration
+	// LogDir holds one append-only <program>.log (mode 0600) per program. Empty
+	// means an unnamed temporary file, which is never kept.
+	LogDir string
 }
 
-// DefaultWaitDelay is the ExecRunner WaitDelay when none is set.
-const DefaultWaitDelay = 5 * time.Second
+// maxEcho caps what is read back from the log after a run.
+const maxEcho = 1 << 20
+
+// logFile opens the file the child writes to.
+func (r ExecRunner) logFile(name string) (*os.File, error) {
+	if r.LogDir == "" {
+		f, err := os.CreateTemp("", "guest-init-*.log")
+		if err != nil {
+			return nil, err
+		}
+		_ = os.Remove(f.Name())
+		return f, nil
+	}
+	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(path.Join(r.LogDir, path.Base(name)+".log"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+}
 
 // Run implements Runner.
 func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error {
+	f, err := r.logFile(name)
+	if err != nil {
+		return fmt.Errorf("log file: %w", err)
+	}
+	defer f.Close()
+	start, err := f.Seek(0, io.SeekEnd)
+	if err != nil {
+		return fmt.Errorf("log file: %w", err)
+	}
 	c := exec.CommandContext(ctx, name, args...)
-	prefix := "guest-init: [" + path.Base(name) + "] "
-	pw := NewPrefixWriter(r.Out, prefix)
-	c.Stdout, c.Stderr = pw, pw
-	c.WaitDelay = r.WaitDelay
-	if c.WaitDelay == 0 {
-		c.WaitDelay = DefaultWaitDelay
-	}
-	err := c.Run()
+	c.Stdout, c.Stderr = f, f
+	runErr := c.Run()
+	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
+	_, _ = io.Copy(pw, io.NewSectionReader(f, start, maxEcho))
 	pw.Flush()
-	if errors.Is(err, exec.ErrWaitDelay) {
-		// The program itself succeeded; something it started still holds the
-		// pipe. Not a failure of the program: say so once and go on.
-		fmt.Fprintf(r.Out, "%sexited; a background process still holds its output, not waiting for it\n", prefix)
-		return nil
-	}
-	return err
+	return runErr
 }
 
 // PrefixWriter writes every line it receives behind a fixed prefix. A bare
@@ -254,8 +274,14 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 			}
 			a.logf("%s: running (marked first, never replayed)", name)
 			if err := a.Root.WriteFile(a.runningPath(id, name), []byte("running\n"), 0o600); err != nil {
+				// Marked but not run: say so in a failure record, so the step is
+				// not lost without a trace.
 				errs = append(errs, fmt.Errorf("%s: running record: %w", name, err))
-				return false // marked but not run: nothing in progress
+				msg := "not run: the in-progress record could not be written: " + err.Error()
+				if werr := a.Root.WriteFile(a.failedPath(id, name), []byte(msg+"\n"), 0o600); werr != nil {
+					errs = append(errs, fmt.Errorf("%s: failure record: %w", name, werr))
+				}
+				return false
 			}
 		}
 		err := fn()
@@ -343,6 +369,31 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 	// The old keys are moved aside, not deleted: if ssh-keygen fails they are
 	// put back, so a failed run never leaves the host without keys.
 	const suffix = ".guest-init.old"
+	// A crash in an earlier run can leave files moved aside: put one back when
+	// its key is missing, drop it when a key exists, then look at the directory
+	// again.
+	cleaned := false
+	for _, e := range es {
+		n := e.Name()
+		if !strings.HasPrefix(n, ".ssh_host_") || !strings.HasSuffix(n, suffix) {
+			continue
+		}
+		orig := strings.TrimSuffix(strings.TrimPrefix(n, "."), suffix)
+		if _, err := a.Root.Lstat("/etc/ssh/" + orig); err == nil {
+			err = a.Root.Remove("/etc/ssh/" + n)
+			if err != nil {
+				return err
+			}
+		} else if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/"+orig); err != nil {
+			return err
+		}
+		cleaned = true
+	}
+	if cleaned {
+		if es, err = a.Root.ReadDir("/etc/ssh"); err != nil {
+			return err
+		}
+	}
 	var aside []string
 	restore := func() {
 		for _, n := range aside {

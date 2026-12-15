@@ -137,6 +137,12 @@ through guest-init. User data runs as root: it could still open `/dev/console`
 itself, so the block vouches for the keys guest-init generated only as far as
 the user data is trusted.
 
+A program's output goes to an append-only file, `/var/log/guest-init/<program>.log`
+(mode 0600), not to a pipe; what it wrote during the run is printed (prefixed)
+when it exits. So guest-init never waits for a daemon the program started in
+the background, and that daemon is never killed by a broken pipe: what it
+prints later goes on landing in the log file.
+
 ## Security
 
 - Every fetch and file read has a size cap; redirects are refused.

@@ -1,56 +1,14 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cloud-boot/guest-init/internal/confine"
 )
-
-// A backgrounded grandchild keeps the output pipe open: Run must not wait for
-// it past WaitDelay, and must still have written what the child printed.
-func TestExecRunnerBackgroundGrandchildDoesNotHang(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs /bin/sh")
-	}
-	var out bytes.Buffer
-	start := time.Now()
-	err := ExecRunner{Out: &out, WaitDelay: 300 * time.Millisecond}.Run(context.Background(),
-		"/bin/sh", "-c", "sleep 6 & echo started")
-	if err != nil {
-		t.Fatalf("a lingering background process is not a failure: %v", err)
-	}
-	if d := time.Since(start); d > 3*time.Second {
-		t.Fatalf("Run waited %v for the background process", d)
-	}
-	s := out.String()
-	if !strings.Contains(s, "guest-init: [sh] started\n") {
-		t.Errorf("child output lost: %q", s)
-	}
-	if !strings.Contains(s, "a background process still holds its output") {
-		t.Errorf("no note about the background process: %q", s)
-	}
-}
-
-func TestExecRunnerDefaultWaitDelay(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs /bin/sh")
-	}
-	// Only the default is exercised, on a child that exits cleanly.
-	var out bytes.Buffer
-	if err := (ExecRunner{Out: &out}).Run(context.Background(), "/bin/sh", "-c", "echo hi"); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out.String(), "background") {
-		t.Errorf("spurious note: %q", out.String())
-	}
-}
 
 // ~/.ssh swapped for a link AFTER the last check: the write must stay inside the
 // home (the kernel refuses the escape) and the target must stay untouched.
@@ -214,6 +172,10 @@ func TestRunningRecordWriteFailureDoesNotRun(t *testing.T) {
 	mustContain(t, e.a.Apply(context.Background(), data("id-1", "#!/bin/sh\ntrue\n")), "user-data-script: running record:")
 	if n := e.run.count(filepath.Join(state, "user-data.sh")); n != 0 {
 		t.Errorf("the script ran %d times", n)
+	}
+	b, err := os.ReadFile(filepath.Join(state, "user-data-script.failed"))
+	if err != nil || !strings.Contains(string(b), "not run") {
+		t.Errorf("no failure record for the step that did not run: %q %v", b, err)
 	}
 }
 

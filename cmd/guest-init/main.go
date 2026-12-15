@@ -160,7 +160,7 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 		}
 	}()
 
-	var runner agent.Runner = agent.ExecRunner{Out: out}
+	var runner agent.Runner = agent.ExecRunner{Out: out, LogDir: "/var/log/guest-init"}
 	if !live {
 		runner = dryRunner{out}
 	}
