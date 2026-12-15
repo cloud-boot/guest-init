@@ -106,31 +106,18 @@ func TestExecRunnerNoLogDir(t *testing.T) {
 	}
 }
 
-// Leftovers that cannot be handled stop the step with an error.
-func TestHostKeysLeftoverErrors(t *testing.T) {
-	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
-		t.Skip("needs a directory root cannot write to")
+// A leftover that cannot be removed stops the step before ssh-keygen runs.
+func TestHostKeysLeftoverRemoveError(t *testing.T) {
+	e := setup(t)
+	ssh := filepath.Join(e.dir, "etc/ssh")
+	// A non-empty directory cannot be removed, yet the directory stays writable.
+	left := filepath.Join(ssh, ".ssh_host_ed25519_key.guest-init.old")
+	os.MkdirAll(filepath.Join(left, "x"), 0o755)
+	if err := e.a.hostKeys(context.Background()); err == nil {
+		t.Fatal("a leftover that could not be removed was ignored")
 	}
-	for _, tc := range []struct {
-		name    string
-		keyLeft bool
-	}{{"remove", true}, {"rename", false}} {
-		t.Run(tc.name, func(t *testing.T) {
-			e := setup(t)
-			ssh := filepath.Join(e.dir, "etc/ssh")
-			os.WriteFile(filepath.Join(ssh, ".ssh_host_rsa_key.guest-init.old"), []byte("OLD"), 0o600)
-			if tc.keyLeft {
-				os.WriteFile(filepath.Join(ssh, "ssh_host_rsa_key"), []byte("CUR"), 0o600)
-			}
-			os.Chmod(ssh, 0o500)
-			t.Cleanup(func() { os.Chmod(ssh, 0o755) })
-			if err := e.a.hostKeys(context.Background()); err == nil {
-				t.Fatal("a leftover that could not be handled was ignored")
-			}
-			if n := e.run.count("ssh-keygen"); n != 0 {
-				t.Errorf("ssh-keygen ran %d times", n)
-			}
-		})
+	if n := e.run.count("ssh-keygen"); n != 0 {
+		t.Errorf("ssh-keygen ran %d times", n)
 	}
 }
 

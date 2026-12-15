@@ -365,7 +365,7 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 	// A crash in an earlier run can leave files moved aside: put one back when
 	// its key is missing, drop it when a key exists, then look at the directory
 	// again.
-	var names []string
+	var names, aside []string
 	for _, e := range es {
 		n := e.Name()
 		if !strings.HasPrefix(n, ".ssh_host_") || !strings.HasSuffix(n, suffix) {
@@ -378,13 +378,11 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 				return err
 			}
 		} else {
-			if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/"+orig); err != nil {
-				return err
-			}
-			names = append(names, orig) // back in place: replaced below like any other
+			// Already aside, its key missing: it is handled like a key moved
+			// aside by this run (put back on failure, dropped on success).
+			aside = append(aside, orig)
 		}
 	}
-	var aside []string
 	restore := func() {
 		for _, n := range aside {
 			_ = a.Root.Rename("/etc/ssh/."+n+suffix, "/etc/ssh/"+n)
