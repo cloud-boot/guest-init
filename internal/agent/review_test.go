@@ -323,6 +323,10 @@ func TestMissingHomeChownedWhenRoot(t *testing.T) {
 	if err := e.a.installKeys("u", []string{key1}); !errors.Is(err, syscall.EPERM) {
 		t.Fatalf("error = %v, want EPERM", err)
 	}
+	// ...and nothing below the home was attempted after it.
+	if _, err := os.Lstat(filepath.Join(e.dir, "home/openbsd/.ssh")); err == nil {
+		t.Error(".ssh was created after the home chown failed")
+	}
 }
 
 func TestHomeCreateError(t *testing.T) {
@@ -331,6 +335,80 @@ func TestHomeCreateError(t *testing.T) {
 	passwd(t, e, "u:x:1:1::/home/file/u:/bin/sh\n")
 	if err := e.a.installKeys("u", []string{key1}); err == nil {
 		t.Fatal("home below a file accepted")
+	}
+}
+
+// Nothing is created through a symlinked home: the check comes BEFORE the mkdir.
+func TestSymlinkedHomeCreatesNothing(t *testing.T) {
+	e := setup(t)
+	if err := os.MkdirAll(filepath.Join(e.dir, "elsewhere"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(e.dir, "home/openbsd")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../elsewhere", filepath.Join(e.dir, "home/openbsd")); err != nil {
+		t.Skip(err)
+	}
+	if err := e.a.installKeys("openbsd", []string{key1}); !errors.Is(err, confine.ErrSymlink) {
+		t.Fatalf("error = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(e.dir, "elsewhere/.ssh")); err == nil {
+		t.Error(".ssh was created through the symlinked home")
+	}
+}
+
+// The window between the mkdir and the write: a link planted there is refused.
+func TestSymlinkPlantedAfterMkdirRefused(t *testing.T) {
+	e := setup(t)
+	if err := os.MkdirAll(filepath.Join(e.dir, "victim"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	e.a.betweenChecks = func() {
+		ssh := filepath.Join(e.dir, "home/openbsd/.ssh")
+		os.Remove(ssh)
+		os.Symlink("../../victim", ssh)
+	}
+	if err := e.a.installKeys("openbsd", []string{key1}); !errors.Is(err, confine.ErrSymlink) {
+		t.Fatalf("error = %v, want ErrSymlink", err)
+	}
+	if _, err := os.Lstat(filepath.Join(e.dir, "victim/authorized_keys")); err == nil {
+		t.Error("written through the planted link")
+	}
+}
+
+func TestNoSymlinksWalk(t *testing.T) {
+	e := setup(t)
+	// from == p: only from is looked at.
+	if err := e.a.noSymlinks("/home/openbsd", "/home/openbsd"); err != nil {
+		t.Fatal(err)
+	}
+	// A link in the MIDDLE of the walk is found, not only at the ends.
+	if err := os.MkdirAll(filepath.Join(e.dir, "x/real/c"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(e.dir, "x/link")); err != nil {
+		t.Skip(err)
+	}
+	if err := e.a.noSymlinks("/x", "/x/link/c"); !errors.Is(err, confine.ErrSymlink) {
+		t.Fatalf("middle link: %v", err)
+	}
+	if err := e.a.noSymlinks("/x", "/x/real/c"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHomeMkdirErrorReported(t *testing.T) {
+	skipRoot(t)
+	e := setup(t)
+	if err := os.Chmod(filepath.Join(e.dir, "home"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(filepath.Join(e.dir, "home"), 0o755) })
+	passwd(t, e, "u:x:1:1::/home/newuser:/bin/sh\n")
+	err := e.a.installKeys("u", []string{key1})
+	if !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("error = %v, want EACCES", err)
 	}
 }
 

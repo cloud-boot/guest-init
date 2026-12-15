@@ -121,6 +121,11 @@ type Agent struct {
 	Console  io.Writer // fingerprints and the host key block
 	Live     bool      // Root is the running system: set hostname, restart sshd
 	Timeout  time.Duration
+
+	// betweenChecks is a test seam, called in installKeys after the directories
+	// are created and before the second symlink check: the window a racing
+	// process of the user would use.
+	betweenChecks func()
 }
 
 func (a *Agent) state() string {
@@ -450,7 +455,16 @@ func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
 // component that does not exist yet is fine, and so is everything below it.
 func (a *Agent) noSymlinks(from, p string) error {
 	cur := from
-	for {
+	rel := strings.TrimPrefix(p, from)
+	names := strings.Split(strings.Trim(rel, "/"), "/")
+	if rel == "" {
+		names = nil
+	}
+	// from itself, then each component below it: a bounded walk.
+	for i := 0; i <= len(names); i++ {
+		if i > 0 {
+			cur = path.Join(cur, names[i-1])
+		}
 		fi, err := a.Root.Lstat(cur)
 		// Absent, or below something that is not a directory: nothing to follow
 		// (the caller's own create or open reports the real problem).
@@ -463,13 +477,8 @@ func (a *Agent) noSymlinks(from, p string) error {
 		if fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%w: %s", confine.ErrSymlink, cur)
 		}
-		if cur == p {
-			return nil
-		}
-		rest := strings.TrimPrefix(p, cur+"/")
-		next, _, _ := strings.Cut(rest, "/")
-		cur = path.Join(cur, next)
 	}
+	return nil
 }
 
 func (a *Agent) installKeys(user string, keys []string) error {
@@ -497,6 +506,9 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	}
 	if err := a.Root.MkdirAll(dir, 0o700); err != nil {
 		return err
+	}
+	if a.betweenChecks != nil {
+		a.betweenChecks()
 	}
 	// Checked again: the directories exist now, and none may be a link.
 	if err := a.noSymlinks(acc.home, file); err != nil {
