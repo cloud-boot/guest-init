@@ -373,13 +373,11 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 			continue
 		}
 		orig := strings.TrimSuffix(strings.TrimPrefix(n, "."), suffix)
-		if _, err := a.Root.Lstat("/etc/ssh/" + orig); err == nil {
-			if err := a.Root.Remove("/etc/ssh/" + n); err != nil {
-				return err
-			}
-		} else {
-			// Already aside, its key missing: it is handled like a key moved
-			// aside by this run (put back on failure, dropped on success).
+		// Its key present: nothing to do, moving that key aside below replaces
+		// the leftover. Its key missing: the leftover is already aside, so it is
+		// handled like a key moved aside by this run (put back on failure,
+		// dropped on success).
+		if _, err := a.Root.Lstat("/etc/ssh/" + orig); err != nil {
 			aside = append(aside, orig)
 		}
 	}
