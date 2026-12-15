@@ -474,7 +474,7 @@ func (a *Agent) noSymlinks(from, p string) error {
 		if err != nil {
 			return err
 		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
+		if err == nil && fi.Mode()&fs.ModeSymlink != 0 {
 			return fmt.Errorf("%w: %s", confine.ErrSymlink, cur)
 		}
 	}
