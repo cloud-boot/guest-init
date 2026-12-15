@@ -3,6 +3,7 @@ package confine
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,8 +24,8 @@ func TestSub(t *testing.T) {
 	if _, err := s.Lstat("/x"); err != nil {
 		t.Error(err)
 	}
-	if _, err := r.Sub("h"); err == nil {
-		t.Error("relative path accepted")
+	if _, err := r.Sub("h"); err == nil || !strings.Contains(err.Error(), "not absolute") {
+		t.Errorf("relative path: %v", err)
 	}
 	if _, err := r.Sub("/f"); err == nil {
 		t.Error("a file opened as a root")
@@ -46,14 +47,14 @@ func TestRename(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(dir, "b")); string(got) != "A" {
 		t.Errorf("b = %q", got)
 	}
-	if err := r.Rename("a", "/b"); err == nil {
-		t.Error("relative source accepted")
+	if err := r.Rename("a", "/b"); err == nil || !strings.Contains(err.Error(), `"a" is not absolute`) {
+		t.Errorf("relative source: %v", err)
 	}
-	if err := r.Rename("/b", "c"); err == nil {
-		t.Error("relative destination accepted")
+	if err := r.Rename("/b", "c"); err == nil || !strings.Contains(err.Error(), `"c" is not absolute`) {
+		t.Errorf("relative destination: %v", err)
 	}
-	if err := r.Rename("/b", "/../c"); err == nil {
-		t.Error(".. destination accepted")
+	if err := r.Rename("/b", "/../c"); err == nil || !strings.Contains(err.Error(), "..") {
+		t.Errorf(".. destination: %v", err)
 	}
 	if err := r.Rename("/missing", "/c"); err == nil {
 		t.Error("missing source accepted")
