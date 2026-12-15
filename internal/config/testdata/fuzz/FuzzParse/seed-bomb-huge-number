@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nhostname = jsonencode(1e30000000)\n")

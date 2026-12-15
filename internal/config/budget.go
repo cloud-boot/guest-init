@@ -33,11 +33,45 @@ const (
 	// and the evaluation context the HCL for-expression builds for each
 	// iteration, are far larger than the bytes they carry.
 	valueOverhead = 256
+	// maxNumberExp bounds the binary exponent of a number: cty numbers have
+	// arbitrary precision and an exponent of about 6e8, so jsonencode(1e30000000)
+	// is a 52-byte document that formats 30 million digits. Beyond the float64
+	// range (2^1024) a number is refused, as a value and as an argument.
+	maxNumberExp = 1100
+	// MaxPattern and MaxSubject cap a regular expression and the text it runs on;
+	// MaxRegexWork caps the sum, over every call, of pattern length x subject
+	// length: Go's matcher is linear in each, so that product is the work.
+	MaxPattern   = 512
+	MaxSubject   = 64 << 10
+	MaxRegexWork = 1 << 26
 )
 
 // meter counts what evaluation has produced.
 type meter struct {
 	used int64
+	work int64 // regular expression work, see MaxRegexWork
+}
+
+// regex charges one regular expression call: pattern against subject.
+func (m *meter) regex(pattern, subject, what string) error {
+	if len(pattern) > MaxPattern || len(subject) > MaxSubject {
+		return fmt.Errorf("%s: pattern longer than %d bytes or subject longer than %d bytes", what, MaxPattern, MaxSubject)
+	}
+	m.work += int64(len(pattern)+1) * int64(len(subject)+1)
+	if m.work > MaxRegexWork {
+		return m.errBudget(what + ": regular expression work")
+	}
+	return nil
+}
+
+// numberSize is the length of the number written out in full (what jsonencode
+// and format "%f" print), or past every cap when its exponent is out of range.
+func numberSize(v cty.Value) int64 {
+	exp := v.AsBigFloat().MantExp(nil)
+	if exp > maxNumberExp || exp < -maxNumberExp {
+		return MaxValueBytes + 1
+	}
+	return 24 + int64(max(exp, 0))*3/10
 }
 
 func (m *meter) errBudget(what string) error {
@@ -84,7 +118,9 @@ func valueSize(v cty.Value, max int64) int64 {
 		switch {
 		case t == cty.String:
 			n += int64(len(v.AsString()))
-		case t == cty.Number || t == cty.Bool:
+		case t == cty.Number:
+			n += numberSize(v)
+		case t == cty.Bool:
 			n += 8
 		case t.IsListType() || t.IsSetType() || t.IsTupleType() || t.IsMapType() || t.IsObjectType():
 			for it := v.ElementIterator(); it.Next() && n <= max; {
@@ -166,6 +202,16 @@ func meterAST(body *hclsyntax.Body, m *meter) {
 			for i := range n.Exprs {
 				n.Exprs[i] = wrap(n.Exprs[i])
 			}
+		case *hclsyntax.FunctionCallExpr:
+			// What a function is given is charged BEFORE the call: its result
+			// is charged after it was built, too late for the work it did.
+			for i := range n.Args {
+				n.Args[i] = wrap(n.Args[i])
+			}
+		case *hclsyntax.BinaryOpExpr:
+			n.LHS, n.RHS = wrap(n.LHS), wrap(n.RHS)
+		case *hclsyntax.UnaryOpExpr:
+			n.Val = wrap(n.Val)
 		}
 	}
 }
@@ -245,7 +291,14 @@ func precheck(name string, args []cty.Value, m *meter) error {
 			}
 		}
 		return m.room(prod*valueOverhead, "setproduct()")
-	case "replace", "regex_replace":
+	case "regex", "regexall":
+		return m.regex(str(0), str(1), name+"()")
+	case "regex_replace":
+		if err := m.regex(str(1), str(0), "regex_replace()"); err != nil {
+			return err
+		}
+		fallthrough
+	case "replace":
 		s, old, nw := str(0), str(1), str(2)
 		n := int64(len(s))/int64(max(len(old), 1)) + 1
 		return m.room(n*int64(len(nw))+int64(len(s)), name+"()")

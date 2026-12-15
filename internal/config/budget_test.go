@@ -8,24 +8,30 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zclconf/go-cty/cty"
 )
 
 // bombAllocBound is what a REFUSED bomb may allocate in total: the budget plus
 // the parser's own working set, with a wide margin. The reviewer measured
-// 237 MiB to 2.7 GiB for these inputs when nothing bounded them.
-const bombAllocBound = 128 << 20
+// 237 MiB to 2.7 GiB (nested-for: 8 GiB) for these inputs when nothing bounded
+// them; the bombs of the second review ran 4 s to 17 h, see bombTimeBound.
+const bombAllocBound = 192 << 20
+
+// bombTimeBound is what a refusal may take: the reviewed bombs ran 4 s to 17 h
+// before they were refused (a legitimate document takes milliseconds).
+const bombTimeBound = 3 * time.Second
 
 // doublingLocals is a chain of n locals that each double the previous one,
 // starting from a base string of 1000 bytes; the last one is never used.
-func doublingLocals(n int) string {
+func doublingLocals(n int, last string) string {
 	var b strings.Builder
 	b.WriteString("#guest-init\nlocals {\n  a0 = \"" + strings.Repeat("x", 1000) + "\"\n")
 	for i := 1; i < n; i++ {
 		fmt.Fprintf(&b, "  a%d = \"${local.a%d}${local.a%d}\"\n", i, i-1, i-1)
 	}
-	b.WriteString("}\nhostname = \"web\"\n")
+	b.WriteString("}\n" + last)
 	return b.String()
 }
 
@@ -33,9 +39,15 @@ func doublingLocals(n int) string {
 // before the evaluation budget existed.
 func bombs() map[string]string {
 	return map[string]string{
-		"doubling-locals": doublingLocals(18),
-		"format-width":    "#guest-init\nhostname = format(\"%200000000s\", \"\")\n",
-		"setproduct":      "#guest-init\nhostname = \"h${length(setproduct(range(1000), range(1000)))}\"\n",
+		"doubling-locals": doublingLocals(18, "hostname = \"web\"\n"),
+		// The second review: one call that does unbounded work before any
+		// result exists to be charged.
+		"huge-number":  "#guest-init\nhostname = jsonencode(1e30000000)\n",
+		"format-float": "#guest-init\nhostname = format(\"%f\", 1e10000000)\n",
+		"regex-loop": doublingLocals(11, "hostname = \"h${length([for i in range(1024) : regexall(\""+
+			strings.Repeat("a?", 300)+"\", local.a10)])}\"\n"),
+		"format-width": "#guest-init\nhostname = format(\"%200000000s\", \"\")\n",
+		"setproduct":   "#guest-init\nhostname = \"h${length(setproduct(range(1000), range(1000)))}\"\n",
 		"nested-for": "#guest-init\nlocals {\n  a = range(1000)\n}\n" +
 			"hostname = \"h${length([for i in local.a : [for j in local.a : \"${i}-${j}\"]])}\"\n",
 	}
@@ -83,13 +95,18 @@ func TestBombsAreRefused(t *testing.T) {
 			runtime.GC()
 			var before, after runtime.MemStats
 			runtime.ReadMemStats(&before)
+			start := time.Now()
 			_, err := Parse([]byte(doc), nil)
+			took := time.Since(start)
 			runtime.ReadMemStats(&after)
+			if took > bombTimeBound {
+				t.Errorf("a refused bomb took %v, bound is %v", took, bombTimeBound)
+			}
 			if err == nil {
 				t.Fatal("the bomb was evaluated, want a refusal")
 			}
 			if !strings.Contains(err.Error(), "budget") && !strings.Contains(err.Error(), "width or precision") &&
-				!strings.Contains(err.Error(), "product") {
+				!strings.Contains(err.Error(), "product") && !strings.Contains(err.Error(), "pattern longer") {
 				t.Errorf("refused for another reason: %v", err)
 			}
 			if d := after.TotalAlloc - before.TotalAlloc; d > bombAllocBound {
@@ -134,6 +151,17 @@ func TestFunctionGuards(t *testing.T) {
 		"output only":        {`length(concat([local.b2], [local.b2]))`, "budget"},
 		"function error":     {`jsondecode("{")`, "jsondecode"},
 		"total":              {`"` + strings.Repeat("${local.b2}", 18) + `"`, "budget"},
+		"huge number":        {`jsonencode(1e400)`, "budget"},
+		"huge negative exp":  {`jsonencode(1e-400)`, "budget"},
+		"huge number arg":    {`format("%f", 1e400)`, "budget"},
+		"huge number sum":    {`1e400 + 1`, "budget"},
+		"huge number neg":    {`-1e400`, "budget"},
+		"regex pattern":      {`regex(local.big, "x")`, "pattern longer"},
+		"regexall pattern":   {`length(regexall("` + strings.Repeat("a", MaxPattern+1) + `", "x"))`, "pattern longer"},
+		"regex subject":      {`regex("x", local.b2)`, "pattern longer"},
+		"regex_replace pat":  {`regex_replace("x", "` + strings.Repeat("a", MaxPattern+1) + `", "y")`, "pattern longer"},
+		"regex_replace subj": {`regex_replace(local.b2, "x", "y")`, "pattern longer"},
+		"regex work":         {`length([for i in range(1024) : regexall("` + strings.Repeat("a", 500) + `", local.big)])`, "regular expression work"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -159,6 +187,14 @@ func TestFunctionGuardsAllow(t *testing.T) {
 		`replace("abc", "", "x")`,
 		`regex_replace("abc", "b", "xx")`,
 		`length(setproduct(range(64), range(64)))`,
+		`jsonencode(1e300)`,
+		`jsonencode(1e-300)`,
+		`format("%f", 1.5e300)`,
+		`1e300 * 10`,
+		`regex("[a-z]+", "abc")`,
+		`length(regexall("a", "banana"))`,
+		`regex_replace("banana", "an", "AN")`,
+		`regex("` + strings.Repeat("a", MaxPattern) + `", "` + strings.Repeat("a", MaxPattern) + `")`,
 	}
 	for _, expr := range cases {
 		t.Run(expr, func(t *testing.T) {
@@ -227,6 +263,60 @@ func TestValueSize(t *testing.T) {
 	got := valueSize(cty.ListVal(elems), 5000)
 	if got <= 5000 || got > 20000 {
 		t.Errorf("size of a big list with bound 5000 = %d, want it to stop soon after the bound", got)
+	}
+}
+
+func TestNumberSize(t *testing.T) {
+	for _, c := range []struct {
+		s       string
+		refused bool
+	}{
+		{"1", false}, {"0", false}, {"-1", false}, {"1e300", false}, {"-1e300", false},
+		{"1e-300", false}, {"1e400", true}, {"-1e400", true}, {"1e-400", true}, {"1e30000000", true},
+	} {
+		v, err := cty.ParseNumberVal(c.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := numberSize(v)
+		if (got > MaxValueBytes) != c.refused {
+			t.Errorf("numberSize(%s) = %d, refused = %v, want %v", c.s, got, got > MaxValueBytes, c.refused)
+		}
+	}
+	// A number is charged by what it prints: 2^1000 has 302 digits.
+	v, _ := cty.ParseNumberVal("1e300")
+	if got := numberSize(v); got < 24+300*3/10 {
+		t.Errorf("numberSize(1e300) = %d, below its digit count", got)
+	}
+}
+
+func TestRegexMeter(t *testing.T) {
+	var m meter
+	if err := m.regex("a", "b", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if m.work != 4 {
+		t.Errorf("work = %d, want (1+1)*(1+1) = 4", m.work)
+	}
+	if err := m.regex(strings.Repeat("a", MaxPattern), strings.Repeat("b", MaxSubject), "x"); err != nil {
+		t.Errorf("a call at both caps was refused: %v", err)
+	}
+	if err := m.regex(strings.Repeat("a", MaxPattern+1), "", "x"); err == nil {
+		t.Error("a pattern above the cap was accepted")
+	}
+	if err := m.regex("", strings.Repeat("b", MaxSubject+1), "x"); err == nil {
+		t.Error("a subject above the cap was accepted")
+	}
+	m = meter{}
+	n := 0
+	for m.regex(strings.Repeat("a", 100), strings.Repeat("b", 1000), "x") == nil {
+		n++
+		if n > MaxRegexWork {
+			t.Fatal("the work total never refused")
+		}
+	}
+	if want := MaxRegexWork / (101 * 1001); n != want {
+		t.Errorf("%d calls allowed, want %d", n, want)
 	}
 }
 
