@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cloud-boot/guest-init/internal/cloudconfig"
@@ -38,14 +39,75 @@ type Runner interface {
 	Run(ctx context.Context, name string, args ...string) error
 }
 
-// ExecRunner runs real programs, sending their output to Out.
+// ExecRunner runs real programs, sending their output to Out. Every line a
+// child prints is prefixed with "guest-init: [<program>] ", so that no child
+// can print a line that begins with the host key block markers on a console
+// shared with the agent (a script could otherwise forge the block).
 type ExecRunner struct{ Out io.Writer }
 
 // Run implements Runner.
 func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error {
 	c := exec.CommandContext(ctx, name, args...)
-	c.Stdout, c.Stderr = r.Out, r.Out
-	return c.Run()
+	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
+	c.Stdout, c.Stderr = pw, pw
+	err := c.Run()
+	pw.Flush()
+	return err
+}
+
+// PrefixWriter writes every line it receives behind a fixed prefix. A bare
+// carriage return also ends a line: a terminal would otherwise let text after
+// it overwrite or follow the prefix. It is not safe for concurrent use; the
+// os/exec package serialises writes when stdout and stderr are the same value.
+type PrefixWriter struct {
+	w       io.Writer
+	prefix  []byte
+	midLine bool
+	prevCR  bool
+}
+
+// NewPrefixWriter returns a PrefixWriter over w.
+func NewPrefixWriter(w io.Writer, prefix string) *PrefixWriter {
+	return &PrefixWriter{w: w, prefix: []byte(prefix)}
+}
+
+// Write implements io.Writer. It reports len(p) unless w fails.
+func (p *PrefixWriter) Write(b []byte) (int, error) {
+	var out []byte
+	for _, c := range b {
+		if c == '\n' && p.prevCR {
+			p.prevCR = false
+			continue
+		}
+		p.prevCR = c == '\r'
+		if c == '\n' || c == '\r' {
+			if !p.midLine {
+				out = append(out, p.prefix...)
+			}
+			out = append(out, '\n')
+			p.midLine = false
+			continue
+		}
+		if !p.midLine {
+			out = append(out, p.prefix...)
+			p.midLine = true
+		}
+		out = append(out, c)
+	}
+	if len(out) > 0 {
+		if _, err := p.w.Write(out); err != nil {
+			return 0, err
+		}
+	}
+	return len(b), nil
+}
+
+// Flush ends an unterminated last line.
+func (p *PrefixWriter) Flush() {
+	if p.midLine {
+		p.w.Write([]byte{'\n'})
+		p.midLine = false
+	}
 }
 
 // Agent applies instance data under Root.
@@ -87,9 +149,25 @@ func (a *Agent) mark(id, action string) error {
 	return a.Root.WriteFile(path.Join(a.state(), id, action), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 }
 
-// Apply runs every action not yet done for this instance. A failing action
-// does not stop the others and is not marked done, so it is retried on the
-// next boot; the errors are joined.
+// failedNote caps what is kept of an error in a failure record.
+const failedNote = 4096
+
+func (a *Agent) failedPath(id, action string) string {
+	return path.Join(a.state(), id, action+".failed")
+}
+
+// Apply runs every action not yet done for this instance; the errors of the
+// actions that failed are joined and none stops the others. Two kinds of action
+// exist:
+//
+//   - idempotent ones (hostname, host keys, authorized_keys): marked done after
+//     they succeed, retried at the next boot when they fail;
+//   - user code (a #! script, the write_files and runcmd of a #cloud-config):
+//     marked BEFORE it runs, as cloud-init does (FileSemaphores._acquire writes
+//     the marker, then runs the step). It is never replayed: a script that
+//     reboots the machine, or a runcmd that fails after an earlier one created a
+//     user, must not run again. A failure is recorded in <action>.failed next to
+//     the marker and reported at this boot only.
 func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	id := d.InstanceID()
 	if !datasource.ValidInstanceID(id) {
@@ -97,7 +175,8 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	}
 	var cc *cloudconfig.Config
 	var script []byte
-	var errs []error
+	var ccErr error
+	unsupported := false
 	switch ud := d.UserData; {
 	case len(strings.TrimSpace(string(ud))) == 0:
 	case strings.HasPrefix(string(ud), "#!"):
@@ -105,36 +184,73 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	case cloudconfig.HasHeader(ud):
 		var err error
 		if cc, err = cloudconfig.Parse(ud); err != nil {
-			errs = append(errs, err)
+			ccErr = err
 		}
 	default:
-		errs = append(errs, errors.New("user-data: unsupported format (want #! script or #cloud-config)"))
+		unsupported = true
 	}
 
-	step := func(name string, fn func() error) {
+	var errs []error
+	// step runs fn unless its marker exists and reports whether the action is
+	// done (now or earlier).
+	step := func(name string, once bool, fn func() error) bool {
 		if a.done(id, name) {
 			a.logf("%s: already done for instance %s", name, id)
-			return
+			if note, err := a.Root.ReadFile(a.failedPath(id, name), failedNote); err == nil {
+				a.logf("%s: it failed at the first boot and is not replayed: %s", name, strings.TrimSpace(string(note)))
+			}
+			return true
+		}
+		if once {
+			if err := a.mark(id, name); err != nil {
+				errs = append(errs, fmt.Errorf("%s: marker: %w", name, err))
+				return false // not marked: not run
+			}
+			a.logf("%s: running (marked first, never replayed)", name)
 		}
 		if err := fn(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
-			return
+			if once {
+				note := err.Error()
+				if len(note) > failedNote {
+					note = note[:failedNote]
+				}
+				if werr := a.Root.WriteFile(a.failedPath(id, name), []byte(note+"\n"), 0o600); werr != nil {
+					errs = append(errs, fmt.Errorf("%s: failure record: %w", name, werr))
+				}
+			}
+			return false
 		}
-		if err := a.mark(id, name); err != nil {
-			errs = append(errs, fmt.Errorf("%s: marker: %w", name, err))
-			return
+		if !once {
+			if err := a.mark(id, name); err != nil {
+				errs = append(errs, fmt.Errorf("%s: marker: %w", name, err))
+				return false
+			}
 		}
 		a.logf("%s: done", name)
+		return true
 	}
 
-	step("hostname", func() error { return a.hostname(d, cc) })
-	step("hostkeys", func() error { return a.hostKeys(ctx) })
-	step("authkeys", func() error { return a.authKeys(d, cc) })
-	if cc != nil {
-		step("cloud-config", func() error { return a.cloudConfig(ctx, cc) })
+	step("hostname", false, func() error { return a.hostname(d, cc) })
+	// Keys are generated once; announcing them and restarting sshd is a separate
+	// action, retried alone, so a failed restart never regenerates the keys.
+	if step("hostkeys", false, func() error { return a.hostKeys(ctx) }) {
+		step("hostkeys-announce", false, func() error { return a.publishHostKeys(ctx) })
+	}
+	step("authkeys", false, func() error { return a.authKeys(d, cc) })
+	if unsupported {
+		step("user-data-unsupported", true, func() error {
+			a.logf("user-data: unsupported format (want #! script or #cloud-config), ignored")
+			return nil
+		})
+	}
+	if ccErr != nil {
+		step("cloud-config", true, func() error { return ccErr })
+	} else if cc != nil {
+		step("cloud-config", true, func() error { return a.cloudConfig(ctx, cc) })
 	}
 	if script != nil {
-		step("user-data-script", func() error { return a.runScript(ctx, id, script) })
+		step("user-data-script", true, func() error { return a.runScript(ctx, id, script) })
 	}
 	return errors.Join(errs...)
 }
@@ -159,8 +275,9 @@ func (a *Agent) hostname(d *datasource.Data, cc *cloudconfig.Config) error {
 	return nil
 }
 
-// hostKeys deletes the host keys baked into the image, generates new ones with
-// ssh-keygen -A, announces them on the console and restarts sshd.
+// hostKeys deletes the host keys baked into the image and generates new ones
+// with ssh-keygen -A. It is marked done as soon as this succeeds: announcing
+// and restarting sshd is publishHostKeys, a separate action.
 func (a *Agent) hostKeys(ctx context.Context) error {
 	es, err := a.Root.ReadDir("/etc/ssh")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -181,6 +298,12 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 	if err := a.Runner.Run(ctx, "ssh-keygen", args...); err != nil {
 		return fmt.Errorf("ssh-keygen: %w", err)
 	}
+	return nil
+}
+
+// publishHostKeys announces the current host keys on the console and restarts
+// sshd so that it serves them. It never touches the keys.
+func (a *Agent) publishHostKeys(ctx context.Context) error {
 	if err := a.announceHostKeys(); err != nil {
 		return err
 	}
@@ -290,10 +413,13 @@ func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
 	for _, k := range d.Meta.Keys {
 		meta = append(meta, k.Data)
 	}
+	// One invalid key is skipped and reported; it must not keep the others out.
+	var errs []error
 	for _, k := range meta {
 		k = strings.TrimSpace(k)
 		if err := cloudconfig.ValidKey(k); err != nil {
-			return fmt.Errorf("metadata key: %w", err)
+			errs = append(errs, fmt.Errorf("metadata key skipped: %w", err))
+			continue
 		}
 		want[a.User] = append(want[a.User], k)
 	}
@@ -311,10 +437,39 @@ func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
 	sort.Strings(users)
 	for _, u := range users {
 		if err := a.installKeys(u, want[u]); err != nil {
-			return fmt.Errorf("user %s: %w", u, err)
+			errs = append(errs, fmt.Errorf("user %s: %w", u, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
+}
+
+// noSymlinks refuses p, or any component of it from `from` down, being a
+// symlink. os.Root only stops a link that leaves the root; with --root / the
+// root is the whole system, so a home/u/.ssh -> /root/.ssh link would stay
+// "inside" it and let a user-owned directory redirect a root-owned write. A
+// component that does not exist yet is fine, and so is everything below it.
+func (a *Agent) noSymlinks(from, p string) error {
+	cur := from
+	for {
+		fi, err := a.Root.Lstat(cur)
+		// Absent, or below something that is not a directory: nothing to follow
+		// (the caller's own create or open reports the real problem).
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%w: %s", confine.ErrSymlink, cur)
+		}
+		if cur == p {
+			return nil
+		}
+		rest := strings.TrimPrefix(p, cur+"/")
+		next, _, _ := strings.Cut(rest, "/")
+		cur = path.Join(cur, next)
+	}
 }
 
 func (a *Agent) installKeys(user string, keys []string) error {
@@ -324,7 +479,27 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	}
 	dir := path.Join(acc.home, ".ssh")
 	file := path.Join(dir, "authorized_keys")
+	// No symlink from the home directory down (see noSymlinks).
+	if err := a.noSymlinks(acc.home, file); err != nil {
+		return err
+	}
+	// A missing home directory is created as the user's own, 0755, not as a
+	// 0700 directory of root that the user could not enter.
+	if _, err := a.Root.Lstat(acc.home); errors.Is(err, fs.ErrNotExist) {
+		if err := a.Root.MkdirAll(acc.home, 0o755); err != nil {
+			return err
+		}
+		if geteuid() == 0 {
+			if err := a.Root.Chown(acc.home, acc.uid, acc.gid); err != nil {
+				return err
+			}
+		}
+	}
 	if err := a.Root.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	// Checked again: the directories exist now, and none may be a link.
+	if err := a.noSymlinks(acc.home, file); err != nil {
 		return err
 	}
 	var have []byte

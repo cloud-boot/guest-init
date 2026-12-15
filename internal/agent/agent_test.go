@@ -270,8 +270,16 @@ func TestRefusals(t *testing.T) {
 	if err := e.a.Apply(ctx, data("../evil", "")); err == nil {
 		t.Error("unsafe instance id accepted")
 	}
-	if err := e.a.Apply(ctx, data("id-1", "just some text")); err == nil {
-		t.Error("unsupported user-data accepted")
+	// Unsupported user-data is logged and recorded once, not an error.
+	if err := e.a.Apply(ctx, data("id-1", "just some text")); err != nil {
+		t.Errorf("unsupported user-data is an error: %v", err)
+	}
+	if !strings.Contains(e.out.String(), "user-data: unsupported format") {
+		t.Errorf("no log line:\n%s", e.out.String())
+	}
+	e.out.Reset()
+	if err := e.a.Apply(ctx, data("id-1", "just some text")); err != nil || strings.Contains(e.out.String(), "unsupported format") {
+		t.Errorf("unsupported user-data logged again at the next boot: %v\n%s", err, e.out.String())
 	}
 	if err := e.a.Apply(ctx, data("id-2", "#cloud-config\nbogus: 1\n")); err == nil {
 		t.Error("unknown cloud-config key accepted")

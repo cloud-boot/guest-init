@@ -25,9 +25,25 @@ guest-init version
    - runs a `#!` user-data script;
    - or applies a strict `#cloud-config` subset.
 
-A step that fails is retried at the next boot; the marker is written only when
-every step succeeded. A new instance id (a clone of the image) runs everything
-again.
+Two kinds of step, each with its own marker under
+`<state-dir>/<instance-id>/`:
+
+- **Idempotent steps** (hostname, host keys, `authorized_keys`, and the
+  announcement of the host keys with the `sshd` restart): the marker is written
+  after the step succeeded; a failed step is retried at the next boot. The host
+  keys are generated once: a failed announcement or `sshd` restart is retried
+  alone and never regenerates the keys.
+- **User code** (a `#!` script, the `write_files` and `runcmd` of a
+  `#cloud-config`): the marker is written **before** the step runs, as cloud-init
+  does (`FileSemaphores._acquire` in
+  [cloudinit/helpers.py](https://github.com/canonical/cloud-init/blob/main/cloudinit/helpers.py)),
+  and the step is never replayed. A script that reboots the machine
+  (`syspatch; reboot`) therefore runs once, and a `runcmd` that fails after an
+  earlier one created a user does not repeat it. A failure is reported at that
+  boot and recorded in `<action>.failed` next to the marker; later boots log it
+  without running anything.
+
+A new instance id (a clone of the image) runs everything again.
 
 ## Login user
 
@@ -111,14 +127,32 @@ runcmd:
 ```
 
 User data starting with `#!` is written to the state directory and executed
-(with `--exec-timeout`). Anything else is ignored with a log line.
+(with `--exec-timeout`). Anything else is ignored: one log line, recorded once
+per instance (`user-data-unsupported`), not an error at every boot.
+
+Everything a child program prints is prefixed with `guest-init: [<program>] `
+on every line (a lone carriage return also starts a new prefixed line), so a
+script cannot print a line that starts with `-----BEGIN SSH HOST KEY KEYS-----`
+through guest-init. User data runs as root: it could still open `/dev/console`
+itself, so the block vouches for the keys guest-init generated only as far as
+the user data is trusted.
 
 ## Security
 
 - Every fetch and file read has a size cap; redirects are refused.
 - Every write goes through an `os.Root` confined under `--root`: absolute,
   cleaned paths only, `..` and symlink escapes are refused, targets that are
-  symlinks or directories are refused, writes are atomic.
+  symlinks or directories are refused, writes are atomic. Under `--root /` the
+  root is the whole system, so "inside the root" is no protection against a
+  symlink that points elsewhere in it. What is guaranteed there:
+  - `authorized_keys`: no component from the user's home directory down
+    (`~`, `~/.ssh`, `~/.ssh/authorized_keys`) may be a symlink, or the user is
+    refused; a missing home directory is created owned by the user, mode 0755.
+    A concurrent process of that user racing the check is not excluded.
+  - `write_files` (and every other path): the final component may not be a
+    symlink; intermediate symlinks are followed as long as they stay inside
+    `--root`. That is not a privilege boundary: user data can already run any
+    command as root, so `write_files` has the same authority as `runcmd`.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParseCloudConfig`, `FuzzParseMeta`,
@@ -140,6 +174,15 @@ Caveat: `/etc/rc` runs `ssh-keygen -A` and starts `sshd` before the rc.d
 scripts, so the keys baked into the image are live for a moment. guest-init
 regenerates them and restarts `sshd`; do not trust a host key printed before
 the `-----BEGIN SSH HOST KEY KEYS-----` block of the same boot.
+
+The script waits for guest-init in the foreground, so that later `rc.d` scripts
+see the keys it installed. rc.subr(8) bounds `start` by `daemon_timeout`
+(default 30 s) and kills the started process with SIGALRM when it is exceeded;
+a user-data script can run longer, so the script sets `daemon_timeout=3600`
+before sourcing `rc.subr`, the place rc.subr(8) names for service-specific
+defaults (override with `guest_init_timeout` in `rc.conf.local`). Running it
+from `rc.firsttime` was not chosen: that file is run once per installation, not
+once per instance id.
 
 ### Baking it into an obimage image
 

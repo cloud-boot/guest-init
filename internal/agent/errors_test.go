@@ -189,16 +189,22 @@ func TestHostKeysLive(t *testing.T) {
 	if err := e.a.hostKeys(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if restarts != 1 || lr.count("rcctl") != 1 {
-		t.Errorf("restarts=%d calls=%v", restarts, lr.calls)
-	}
 	if args := lr.calls[0].args; len(args) != 3 || args[0] != "-A" {
 		t.Errorf("live ssh-keygen args %v", args)
+	}
+	if restarts != 0 {
+		t.Error("generating the keys restarted sshd")
+	}
+	if err := e.a.publishHostKeys(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if restarts != 1 || lr.count("rcctl") != 1 {
+		t.Errorf("restarts=%d calls=%v", restarts, lr.calls)
 	}
 	e.a.Platform.RestartSSHD = func(context.Context, func(context.Context, string, ...string) error) error {
 		return errors.New("no rcctl")
 	}
-	mustContain(t, e.a.hostKeys(context.Background()), "restarting sshd: no rcctl")
+	mustContain(t, e.a.publishHostKeys(context.Background()), "restarting sshd: no rcctl")
 }
 
 func TestAnnounceReadDirError(t *testing.T) {
@@ -297,13 +303,13 @@ func TestMetadataKeyInvalid(t *testing.T) {
 	d := data("id-1", "")
 	d.Meta.PublicKeys = map[string]string{"k": "not a key at all"}
 	err := e.a.authKeys(d, nil)
-	mustContain(t, err, "metadata key:")
+	mustContain(t, err, "metadata key skipped:")
 	if _, err := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh/authorized_keys")); err == nil {
 		t.Error("invalid key was installed")
 	}
 	d.Meta.PublicKeys = nil
 	d.Meta.Keys = []datasource.Key{{Data: "also not a key"}}
-	mustContain(t, e.a.authKeys(d, nil), "metadata key:")
+	mustContain(t, e.a.authKeys(d, nil), "metadata key skipped:")
 }
 
 func TestInstallKeysMkdirError(t *testing.T) {
@@ -375,9 +381,11 @@ func TestRuncmdErrorIndex(t *testing.T) {
 	if e.run.count("never") != 0 {
 		t.Error("runcmd continued after a failure")
 	}
-	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config")); err == nil {
-		t.Error("failed cloud-config marked done")
+	// User code is marked BEFORE it runs and the failure is recorded.
+	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config")); err != nil {
+		t.Error("cloud-config not marked")
 	}
+	mustContain(t, errors.New(read(t, filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config.failed"))), "runcmd[1]: boom")
 
 	e = setup(t)
 	e.run.fail = "/bin/sh"
