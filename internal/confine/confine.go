@@ -82,9 +82,7 @@ func (r *Root) Abs(p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if r.dir == "/" {
-		return c, nil
-	}
+	// For a root of "/" TrimRight yields "" and the result is c itself.
 	return strings.TrimRight(r.dir, "/") + c, nil
 }
 
