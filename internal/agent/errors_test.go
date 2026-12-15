@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 )
@@ -396,6 +397,51 @@ func TestRuncmdErrorIndex(t *testing.T) {
 	e.run.fail = "echo"
 	err = e.a.Apply(context.Background(), data("id-2", "#guest-init\nrun = [[\"echo\", \"hi\"]]\n"))
 	mustContain(t, err, "run[0]: boom")
+}
+
+// A document that cannot be evaluated (here an evaluation bomb) costs the
+// config step alone: the hostname, the host keys and the authorized_keys,
+// which come from the metadata, are still applied; the failure is recorded
+// once, and a later boot does not evaluate the document again.
+func TestBrokenDocumentDoesNotStopMetadataSteps(t *testing.T) {
+	for name, doc := range map[string]string{
+		"bomb":   "#guest-init\nhostname = format(\"%200000000s\", \"\")\n",
+		"syntax": "#guest-init\nhostname = = \n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			err := e.a.Apply(context.Background(), data("id-1", doc))
+			mustContain(t, err, "config:")
+			if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "vm1\n" {
+				t.Errorf("myname = %q, want the metadata hostname", got)
+			}
+			if got := read(t, filepath.Join(e.dir, "home/openbsd/.ssh/authorized_keys")); got != key1+"\n" {
+				t.Errorf("authorized_keys = %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(e.dir, "etc/ssh/ssh_host_ed25519_key.pub")); err != nil {
+				t.Errorf("host keys: %v", err)
+			}
+			st := filepath.Join(e.dir, "var/lib/guest-init/id-1")
+			if read(t, filepath.Join(st, "config.failed")) == "" {
+				t.Error("empty failure record")
+			}
+			// Next boot: every step done, the failure is not replayed, and the
+			// document is not evaluated again.
+			calls := 0
+			old := parseConfig
+			parseConfig = func(b []byte, d *datasource.Data) (*config.Config, error) {
+				calls++
+				return old(b, d)
+			}
+			t.Cleanup(func() { parseConfig = old })
+			if err := e.a.Apply(context.Background(), data("id-1", doc)); err != nil {
+				t.Fatalf("second boot: %v", err)
+			}
+			if calls != 0 {
+				t.Errorf("the document was evaluated %d times at the second boot", calls)
+			}
+		})
+	}
 }
 
 func TestRunScriptAbsError(t *testing.T) {

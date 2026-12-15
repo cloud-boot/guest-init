@@ -336,7 +336,7 @@ func TestFileSizeCap(t *testing.T) {
 // An expression can build content larger than the input: the cap applies to
 // the evaluated value.
 func TestFileSizeCapAppliesAfterEvaluation(t *testing.T) {
-	in := hdr + "locals { s = format(\"%1100000s\", \"x\") }\nfile \"/big\" { content = local.s }\n"
+	in := hdr + "locals {\n  a = \"" + strings.Repeat("a", 60000) + "\"\n  s = \"" + strings.Repeat("${local.a}", 19) + "\"\n}\nfile \"/big\" { content = local.s }\n"
 	mustRefuse(t, in, "byte cap")
 }
 

@@ -150,7 +150,10 @@ func Parse(b []byte, d *datasource.Data) (*Config, error) {
 	if diags.HasErrors() {
 		return nil, diagError(diags)
 	}
-	ctx := &hcl.EvalContext{Variables: variables(d), Functions: Functions()}
+	// Evaluation is bounded, not only its result (see budget.go).
+	m := &meter{}
+	meterAST(f.Body.(*hclsyntax.Body), m)
+	ctx := &hcl.EvalContext{Variables: variables(d), Functions: guarded(m)}
 
 	var root rootDoc
 	if diags := gohcl.DecodeBody(f.Body, nil, &root); diags.HasErrors() {

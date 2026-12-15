@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nlocals {\n  a = range(1000)\n}\nhostname = \"h${length([for i in local.a : [for j in local.a : \"${i}-${j}\"]])}\"\n")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nhostname = format(\"%200000000s\", \"\")\n")

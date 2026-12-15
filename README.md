@@ -203,9 +203,22 @@ prints later goes on landing in the log file.
   - `file` blocks (and every other path): the final component may not be a
     symlink; intermediate symlinks are followed as long as they stay inside
     `--root`. That is not a privilege boundary: user data can already run any
-    command as root, so `file` has the same authority as `run`. For the same reason the
-    document's expression evaluation is bounded by the input cap but not
-    otherwise by CPU or memory.
+    command as root, so `file` has the same authority as `run`.
+- Evaluating a document is bounded, because it is not covered by that
+  argument: a `run` bomb comes after the host keys and the authorized keys and
+  runs once, but the document is evaluated first, at every boot. Each `Parse`
+  has one evaluation budget of 16 MiB: every value evaluation produces (a
+  template part, a local, a collection element, a function result, one
+  iteration of a `for`) is charged its size plus 256 bytes, and past the total
+  the document is refused. One value (a local, a function result) is capped at
+  2 MiB. Before they allocate, `format` and `formatlist` refuse any width or
+  precision above 4096 and are charged from their arguments, `setproduct`
+  refuses more than 4096 elements, and `replace`, `regex_replace`, `indent`
+  and `join` are charged from their arguments. Unused locals count too. A
+  document that fails to evaluate, for this or any reason, costs the `config`
+  step alone (recorded in `config.failed`, once per instance): the hostname,
+  host keys and authorized keys from the metadata are still applied, and a
+  later boot does not evaluate the document again once its steps are done.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,

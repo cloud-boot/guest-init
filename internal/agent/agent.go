@@ -180,6 +180,9 @@ var geteuid = os.Geteuid
 // guard after it can only be exercised by injecting the failure.
 var rootAbs = (*confine.Root).Abs
 
+// parseConfig evaluates a document; a variable so a test can count the calls.
+var parseConfig = config.Parse
+
 func (a *Agent) logf(f string, v ...any) { fmt.Fprintf(a.Out, "guest-init: "+f+"\n", v...) }
 
 func (a *Agent) done(id, action string) bool {
@@ -222,15 +225,22 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	var cc *config.Config
 	var script []byte
 	var ccErr error
-	unsupported := false
+	unsupported, isDoc := false, false
 	switch ud := d.UserData; {
 	case len(strings.TrimSpace(string(ud))) == 0:
 	case strings.HasPrefix(string(ud), "#!"):
 		script = ud
 	case config.HasHeader(ud), config.IsLegacy(ud):
-		var err error
-		if cc, err = config.Parse(ud, d); err != nil {
-			ccErr = err
+		isDoc = true
+		// A document is evaluated only while a step still needs it: once the
+		// hostname, the keys and the config step are all done, a later boot
+		// does not evaluate it again. A document that fails to evaluate costs
+		// the config step alone: the metadata-driven steps below still run.
+		if !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
+			var err error
+			if cc, err = parseConfig(ud, d); err != nil {
+				ccErr = err
+			}
 		}
 	default:
 		unsupported = true
@@ -322,7 +332,8 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	}
 	if ccErr != nil {
 		step("config", true, func() error { return ccErr })
-	} else if cc != nil {
+	} else if isDoc {
+		// Not parsed at a later boot: the step is then done and does not run.
 		step("config", true, func() error { return a.applyConfig(ctx, cc) })
 	}
 	if script != nil {
