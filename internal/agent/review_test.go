@@ -410,6 +410,7 @@ func TestHomeMkdirErrorReported(t *testing.T) {
 	if !errors.Is(err, syscall.EACCES) {
 		t.Fatalf("error = %v, want EACCES", err)
 	}
+	mustContain(t, err, "create home /home/newuser")
 }
 
 func TestOneInvalidMetadataKeyDoesNotBlockOthers(t *testing.T) {

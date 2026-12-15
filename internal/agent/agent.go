@@ -496,7 +496,7 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	// 0700 directory of root that the user could not enter.
 	if _, err := a.Root.Lstat(acc.home); errors.Is(err, fs.ErrNotExist) {
 		if err := a.Root.MkdirAll(acc.home, 0o755); err != nil {
-			return err
+			return fmt.Errorf("create home %s: %w", acc.home, err)
 		}
 		if geteuid() == 0 {
 			if err := a.Root.Chown(acc.home, acc.uid, acc.gid); err != nil {
