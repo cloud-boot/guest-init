@@ -180,8 +180,10 @@ var geteuid = os.Geteuid
 // guard after it can only be exercised by injecting the failure.
 var rootAbs = (*confine.Root).Abs
 
-// parseConfig evaluates a document; a variable so a test can count the calls.
-var parseConfig = config.Parse
+// parseConfig evaluates a document, in a child process under kernel limits (a
+// hang or a kill of this process would never reach the step that records the
+// failure); a variable so a test can count the calls or evaluate in-process.
+var parseConfig = config.ParseIsolated
 
 func (a *Agent) logf(f string, v ...any) { fmt.Fprintf(a.Out, "guest-init: "+f+"\n", v...) }
 
@@ -236,7 +238,11 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		// hostname, the keys and the config step are all done, a later boot
 		// does not evaluate it again. A document that fails to evaluate costs
 		// the config step alone: the metadata-driven steps below still run.
-		if !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
+		// A document whose evaluation failed is not evaluated again either: the
+		// failure is recorded and never replayed, so a document that hangs or
+		// kills its evaluator costs one boot, not every boot.
+		_, failedErr := a.Root.Lstat(a.failedPath(id, "config"))
+		if failedErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
 			var err error
 			if cc, err = parseConfig(ud, d); err != nil {
 				ccErr = err
@@ -317,6 +323,12 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		return true
 	}
 
+	// A document that failed to evaluate is recorded FIRST: whatever happens to
+	// the steps below (a kill, rc.d's daemon_timeout), the next boot finds the
+	// failure and does not evaluate the document again.
+	if ccErr != nil {
+		step("config", true, func() error { return ccErr })
+	}
 	step("hostname", false, func() error { return a.hostname(d, cc) })
 	// Keys are generated once; announcing them and restarting sshd is a separate
 	// action, retried alone, so a failed restart never regenerates the keys.
@@ -330,9 +342,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 			return nil
 		})
 	}
-	if ccErr != nil {
-		step("config", true, func() error { return ccErr })
-	} else if isDoc {
+	if ccErr == nil && isDoc {
 		// Not parsed at a later boot: the step is then done and does not run.
 		step("config", true, func() error { return a.applyConfig(ctx, cc) })
 	}

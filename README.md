@@ -214,11 +214,29 @@ prints later goes on landing in the log file.
   2 MiB. Before they allocate, `format` and `formatlist` refuse any width or
   precision above 4096 and are charged from their arguments, `setproduct`
   refuses more than 4096 elements, and `replace`, `regex_replace`, `indent`
-  and `join` are charged from their arguments. Unused locals count too. A
-  document that fails to evaluate, for this or any reason, costs the `config`
-  step alone (recorded in `config.failed`, once per instance): the hostname,
-  host keys and authorized keys from the metadata are still applied, and a
-  later boot does not evaluate the document again once its steps are done.
+  and `join` are charged from their arguments. Unused locals count too. The
+  arguments of every function call and operator are charged before the call.
+  Numbers are arbitrary precision (`1e30000000` is a 10-byte literal that
+  prints 30 million digits): one beyond the float64 range (binary exponent
+  above 1100 or below -1100) is refused, as a literal, an argument or a
+  result, and a number is charged for the digits it prints. `regex`,
+  `regexall` and `regex_replace` refuse a pattern over 512 bytes or a subject
+  over 64 KiB, and the sum of pattern length x subject length over all calls
+  is capped at 2^26.
+- The budget cannot meter a library call that does unbounded work before it
+  has a result, so the evaluation runs in a child process (the agent's own
+  binary, hidden `config-eval` subcommand: the document on stdin, the evaluated
+  result as JSON on stdout) under RLIMIT_CPU (5 s, hard limit 6 s),
+  RLIMIT_DATA (512 MiB; darwin does not enforce it), a 256 MiB soft memory
+  limit, an empty environment and a wall timeout of 8 s, after which it is
+  killed by PID. The parent reads at most 48 MiB from it and validates the
+  result again as it validated the document. A child that crashes, hangs, is
+  killed or writes garbage is an ordinary refusal. A document that fails to
+  evaluate, for any reason, costs the `config` step alone: it is recorded in
+  `config.failed` BEFORE the metadata steps run (a kill of the agent during them
+  cannot make the next boot evaluate the document again), the hostname, host
+  keys and authorized keys from the metadata are still applied, and a later
+  boot does not evaluate the document again.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,

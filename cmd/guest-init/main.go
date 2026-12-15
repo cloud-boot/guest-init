@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloud-boot/guest-init/internal/agent"
+	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 	"github.com/cloud-boot/guest-init/internal/platform"
@@ -21,6 +22,10 @@ import (
 
 // version is set by the release build (-ldflags "-X main.version=...").
 var version = "dev"
+
+// limitChild is a variable so a test can run the evaluator subcommand without
+// limiting the test process itself.
+var limitChild = config.LimitChild
 
 // osExit allows tests to override os.Exit.
 var osExit = os.Exit
@@ -49,6 +54,16 @@ func RootCmd() *cobra.Command {
 		RunE:         func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	root.AddCommand(runCmd(), &cobra.Command{
+		// The evaluator child of a #guest-init document (see internal/config):
+		// the envelope on stdin, the result on stdout, under kernel limits.
+		Use:    config.ChildArg,
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			limitChild()
+			return config.RunChild(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}, &cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
 		Args:  cobra.NoArgs,
