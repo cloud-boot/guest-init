@@ -313,7 +313,7 @@ Service and raw-device support are later steps.
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
 datasources, `vendor_data`, a Linux implementation (the Linux files compile
-but are stubs), user creation, docs-site and landing pages.
+but are stubs), user creation.
 
 ## Development
 
