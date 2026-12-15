@@ -148,6 +148,19 @@ func (r *Root) Remove(p string) error {
 	return r.r.Remove(n)
 }
 
+// Rename moves oldp to newp inside the root, replacing newp.
+func (r *Root) Rename(oldp, newp string) error {
+	o, err := rel(oldp)
+	if err != nil {
+		return err
+	}
+	n, err := rel(newp)
+	if err != nil {
+		return err
+	}
+	return r.r.Rename(o, n)
+}
+
 // Chown changes ownership without following a final symlink.
 func (r *Root) Chown(p string, uid, gid int) error {
 	n, err := rel(p)

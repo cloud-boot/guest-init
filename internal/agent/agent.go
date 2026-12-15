@@ -43,15 +43,36 @@ type Runner interface {
 // child prints is prefixed with "guest-init: [<program>] ", so that no child
 // can print a line that begins with the host key block markers on a console
 // shared with the agent (a script could otherwise forge the block).
-type ExecRunner struct{ Out io.Writer }
+type ExecRunner struct {
+	Out io.Writer
+	// WaitDelay bounds how long Run waits, after the program exited (or was
+	// killed), for the output pipe to close. Without it a background process
+	// the program left behind (`rcctl start x`, `nohup d &`) holds the pipe
+	// and boot hangs until that process exits. Zero means DefaultWaitDelay.
+	WaitDelay time.Duration
+}
+
+// DefaultWaitDelay is the ExecRunner WaitDelay when none is set.
+const DefaultWaitDelay = 5 * time.Second
 
 // Run implements Runner.
 func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error {
 	c := exec.CommandContext(ctx, name, args...)
-	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
+	prefix := "guest-init: [" + path.Base(name) + "] "
+	pw := NewPrefixWriter(r.Out, prefix)
 	c.Stdout, c.Stderr = pw, pw
+	c.WaitDelay = r.WaitDelay
+	if c.WaitDelay == 0 {
+		c.WaitDelay = DefaultWaitDelay
+	}
 	err := c.Run()
 	pw.Flush()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		// The program itself succeeded; something it started still holds the
+		// pipe. Not a failure of the program: say so once and go on.
+		fmt.Fprintf(r.Out, "%sexited; a background process still holds its output, not waiting for it\n", prefix)
+		return nil
+	}
 	return err
 }
 
@@ -126,6 +147,9 @@ type Agent struct {
 	// are created and before the second symlink check: the window a racing
 	// process of the user would use.
 	betweenChecks func()
+	// afterChecks is a test seam, called once the last check has passed: what a
+	// process of the user does here must not reach outside the home.
+	afterChecks func()
 }
 
 func (a *Agent) state() string {
@@ -159,6 +183,10 @@ const failedNote = 4096
 
 func (a *Agent) failedPath(id, action string) string {
 	return path.Join(a.state(), id, action+".failed")
+}
+
+func (a *Agent) runningPath(id, action string) string {
+	return path.Join(a.state(), id, action+".running")
 }
 
 // Apply runs every action not yet done for this instance; the errors of the
@@ -201,6 +229,19 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	step := func(name string, once bool, fn func() error) bool {
 		if a.done(id, name) {
 			a.logf("%s: already done for instance %s", name, id)
+			// A <name>.running record left behind means the machine stopped
+			// while the step ran: say so once, as a failure record.
+			if _, err := a.Root.Lstat(a.runningPath(id, name)); err == nil {
+				if _, ferr := a.Root.Lstat(a.failedPath(id, name)); ferr != nil {
+					msg := "interrupted: the machine stopped while the step was running"
+					if werr := a.Root.WriteFile(a.failedPath(id, name), []byte(msg+"\n"), 0o600); werr != nil {
+						errs = append(errs, fmt.Errorf("%s: failure record: %w", name, werr))
+					}
+				}
+				if rerr := a.Root.Remove(a.runningPath(id, name)); rerr != nil {
+					errs = append(errs, fmt.Errorf("%s: running record: %w", name, rerr))
+				}
+			}
 			if note, err := a.Root.ReadFile(a.failedPath(id, name), failedNote); err == nil {
 				a.logf("%s: it failed at the first boot and is not replayed: %s", name, strings.TrimSpace(string(note)))
 			}
@@ -212,8 +253,19 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 				return false // not marked: not run
 			}
 			a.logf("%s: running (marked first, never replayed)", name)
+			if err := a.Root.WriteFile(a.runningPath(id, name), []byte("running\n"), 0o600); err != nil {
+				errs = append(errs, fmt.Errorf("%s: running record: %w", name, err))
+				return false // marked but not run: nothing in progress
+			}
 		}
-		if err := fn(); err != nil {
+		err := fn()
+		if once {
+			// The step returned: whatever happened is recorded below.
+			if rerr := a.Root.Remove(a.runningPath(id, name)); rerr != nil {
+				errs = append(errs, fmt.Errorf("%s: running record: %w", name, rerr))
+			}
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", name, err))
 			if once {
 				note := err.Error()
@@ -288,12 +340,23 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	// The old keys are moved aside, not deleted: if ssh-keygen fails they are
+	// put back, so a failed run never leaves the host without keys.
+	const suffix = ".guest-init.old"
+	var aside []string
+	restore := func() {
+		for _, n := range aside {
+			_ = a.Root.Rename("/etc/ssh/."+n+suffix, "/etc/ssh/"+n)
+		}
+	}
 	for _, e := range es {
 		n := e.Name()
 		if strings.HasPrefix(n, "ssh_host_") && (strings.HasSuffix(n, "_key") || strings.HasSuffix(n, "_key.pub")) {
-			if err := a.Root.Remove("/etc/ssh/" + n); err != nil {
+			if err := a.Root.Rename("/etc/ssh/"+n, "/etc/ssh/."+n+suffix); err != nil {
+				restore()
 				return err
 			}
+			aside = append(aside, n)
 		}
 	}
 	args := []string{"-A"}
@@ -301,7 +364,11 @@ func (a *Agent) hostKeys(ctx context.Context) error {
 		args = append(args, "-f", a.Root.Dir())
 	}
 	if err := a.Runner.Run(ctx, "ssh-keygen", args...); err != nil {
+		restore()
 		return fmt.Errorf("ssh-keygen: %w", err)
+	}
+	for _, n := range aside {
+		_ = a.Root.Remove("/etc/ssh/." + n + suffix)
 	}
 	return nil
 }
@@ -454,6 +521,11 @@ func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
 // "inside" it and let a user-owned directory redirect a root-owned write. A
 // component that does not exist yet is fine, and so is everything below it.
 func (a *Agent) noSymlinks(from, p string) error {
+	return noSymlinksIn(a.Root, from, p)
+}
+
+// noSymlinksIn is noSymlinks against an explicit root.
+func noSymlinksIn(r *confine.Root, from, p string) error {
 	cur := from
 	rel := strings.TrimPrefix(p, from)
 	names := strings.Split(strings.Trim(rel, "/"), "/")
@@ -465,7 +537,7 @@ func (a *Agent) noSymlinks(from, p string) error {
 		if i > 0 {
 			cur = path.Join(cur, names[i-1])
 		}
-		fi, err := a.Root.Lstat(cur)
+		fi, err := r.Lstat(cur)
 		// Absent, or below something that is not a directory: nothing to follow
 		// (the caller's own create or open reports the real problem).
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
@@ -504,18 +576,36 @@ func (a *Agent) installKeys(user string, keys []string) error {
 			}
 		}
 	}
-	if err := a.Root.MkdirAll(dir, 0o700); err != nil {
+	// From here on the home directory is its own confinement root: every
+	// operation below is relative to a descriptor held on it, so a user process
+	// that swaps ~/.ssh for a link to /root/.ssh cannot redirect a root-owned
+	// read, write or chown; the kernel refuses the escape (os.Root). The checks
+	// stay as a clearer refusal of links that remain inside the home.
+	abs, err := a.Root.Abs(acc.home)
+	if err != nil {
+		return err
+	}
+	hr, err := confine.Open(abs)
+	if err != nil {
+		return err
+	}
+	defer hr.Close()
+	const hdir, hfile = "/.ssh", "/.ssh/authorized_keys"
+	if err := hr.MkdirAll(hdir, 0o700); err != nil {
 		return err
 	}
 	if a.betweenChecks != nil {
 		a.betweenChecks()
 	}
 	// Checked again: the directories exist now, and none may be a link.
-	if err := a.noSymlinks(acc.home, file); err != nil {
+	if err := noSymlinksIn(hr, "/", hfile); err != nil {
 		return err
 	}
+	if a.afterChecks != nil {
+		a.afterChecks()
+	}
 	var have []byte
-	if b, err := a.Root.ReadFile(file, 1<<20); err == nil {
+	if b, err := hr.ReadFile(hfile, 1<<20); err == nil {
 		have = b
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -534,12 +624,12 @@ func (a *Agent) installKeys(user string, keys []string) error {
 			seen[k] = true
 		}
 	}
-	if err := a.Root.WriteFile(file, []byte(out), 0o600); err != nil {
+	if err := hr.WriteFile(hfile, []byte(out), 0o600); err != nil {
 		return err
 	}
 	if geteuid() == 0 {
-		for _, p := range []string{dir, file} {
-			if err := a.Root.Chown(p, acc.uid, acc.gid); err != nil {
+		for _, p := range []string{hdir, hfile} {
+			if err := hr.Chown(p, acc.uid, acc.gid); err != nil {
 				return err
 			}
 		}

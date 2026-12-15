@@ -148,7 +148,9 @@ the user data is trusted.
   - `authorized_keys`: no component from the user's home directory down
     (`~`, `~/.ssh`, `~/.ssh/authorized_keys`) may be a symlink, or the user is
     refused; a missing home directory is created owned by the user, mode 0755.
-    A concurrent process of that user racing the check is not excluded.
+    The home is then opened as its own `os.Root` and the `.ssh` mkdir, read,
+    write and chown all go through it, so a process of that user swapping
+    `~/.ssh` for a link to another directory cannot redirect them.
   - `write_files` (and every other path): the final component may not be a
     symlink; intermediate symlinks are followed as long as they stay inside
     `--root`. That is not a privilege boundary: user data can already run any
