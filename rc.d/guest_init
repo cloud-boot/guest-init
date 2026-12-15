@@ -13,7 +13,7 @@ daemon_flags="run"
 # would kill guest-init in the middle of a user-data script. The documented
 # place for a service-specific default is here, BEFORE sourcing rc.subr; an
 # administrator can still override it with guest_init_timeout in rc.conf.local.
-# guest-init bounds each script or runcmd by --exec-timeout (10 min); one hour
+# guest-init bounds each script or run command by --exec-timeout (10 min); one hour
 # leaves room for a few of them. The boot waits for this one-shot: that is what
 # lets later rc.d scripts rely on the host keys and authorized_keys it installs.
 daemon_timeout=3600

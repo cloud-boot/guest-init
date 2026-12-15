@@ -58,10 +58,10 @@ func TestScriptThatRebootsRunsOnce(t *testing.T) {
 
 func TestFailingRuncmdDoesNotReplay(t *testing.T) {
 	e := setup(t)
-	cc := "#cloud-config\nwrite_files:\n  - path: /etc/motd\n    content: hi\nruncmd:\n  - [useradd, bob]\n  - [fail-here]\n"
+	cc := "#guest-init\nfile \"/etc/motd\" {\n  content = \"hi\"\n}\nrun = [[\"useradd\", \"bob\"], [\"fail-here\"]]\n"
 	d := data("id-1", cc)
 	e.run.fail = "fail-here"
-	mustContain(t, e.a.Apply(context.Background(), d), "cloud-config: runcmd[1]: boom")
+	mustContain(t, e.a.Apply(context.Background(), d), "config: run[1]: boom")
 	n := len(e.run.calls)
 	// Second boot: reported as already done, not as an error, nothing replayed.
 	if err := e.a.Apply(context.Background(), d); err != nil {
@@ -70,16 +70,16 @@ func TestFailingRuncmdDoesNotReplay(t *testing.T) {
 	if len(e.run.calls) != n || e.run.count("useradd") != 1 {
 		t.Errorf("runcmd replayed: %v", e.run.calls)
 	}
-	if !strings.Contains(e.out.String(), "failed at the first boot and is not replayed: runcmd[1]: boom") {
+	if !strings.Contains(e.out.String(), "failed at the first boot and is not replayed: run[1]: boom") {
 		t.Errorf("recorded failure not reported:\n%s", e.out.String())
 	}
 }
 
 func TestCloudConfigParseErrorRecordedOnce(t *testing.T) {
 	e := setup(t)
-	d := data("id-1", "#cloud-config\nbogus: 1\n")
+	d := data("id-1", "#guest-init\nbogus = 1\n")
 	if err := e.a.Apply(context.Background(), d); err == nil {
-		t.Fatal("unknown key accepted")
+		t.Fatal("unknown attribute accepted")
 	}
 	if err := e.a.Apply(context.Background(), d); err != nil {
 		t.Errorf("parse error repeated at the next boot: %v", err)

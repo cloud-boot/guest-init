@@ -23,7 +23,7 @@ guest-init version
    - regenerates the SSH host keys, restarts `sshd`, and prints the public
      keys to the console (see below);
    - runs a `#!` user-data script;
-   - or applies a strict `#cloud-config` subset.
+   - or applies a `#guest-init` HCL2 document (`#cloud-config` is refused).
 
 Two kinds of step, each with its own marker under
 `<state-dir>/<instance-id>/`:
@@ -33,12 +33,12 @@ Two kinds of step, each with its own marker under
   after the step succeeded; a failed step is retried at the next boot. The host
   keys are generated once: a failed announcement or `sshd` restart is retried
   alone and never regenerates the keys.
-- **User code** (a `#!` script, the `write_files` and `runcmd` of a
-  `#cloud-config`): the marker is written **before** the step runs, as cloud-init
+- **User code** (a `#!` script, the `file` blocks and `run` commands of a
+  `#guest-init` document): the marker is written **before** the step runs, as cloud-init
   does (`FileSemaphores._acquire` in
   [cloudinit/helpers.py](https://github.com/canonical/cloud-init/blob/main/cloudinit/helpers.py)),
   and the step is never replayed. A script that reboots the machine
-  (`syspatch; reboot`) therefore runs once, and a `runcmd` that fails after an
+  (`syspatch; reboot`) therefore runs once, and a `run` command that fails after an
   earlier one created a user does not repeat it. A failure is reported at that
   boot and recorded in `<action>.failed` next to the marker; later boots log it
   without running anything.
@@ -55,7 +55,7 @@ The login user is explicit.
 | others   | `root`           |
 
 Override with `--user NAME`. `meta_data.json` `public_keys` go to that user's
-`~/.ssh/authorized_keys`. A cloud-config `users[].ssh_authorized_keys` entry
+`~/.ssh/authorized_keys`. A `user` block's `ssh_authorized_keys`
 goes to the user it names. The user must already exist: guest-init does not
 create users (see the roadmap).
 
@@ -104,27 +104,70 @@ service. `configdrive` and `metadata` force one.
 
 The `Datasource` interface is small; EC2 and NoCloud are follow-ups.
 
-## Cloud-config subset
+## The `#guest-init` document (HCL2)
 
-User data starting with `#cloud-config` is parsed **strictly**: one YAML
-document, unknown keys are an error, sizes are capped.
+User data whose first line is `#guest-init` is an
+[HCL2](https://github.com/hashicorp/hcl/blob/main/hclsyntax/spec.md) document,
+parsed **strictly**: an unknown attribute or block, a repeated one, a syntax
+error or an invalid value refuses the whole document (nothing is applied), with
+`user-data:LINE:COL` where the parser knows it. Sizes are capped (input 65535
+bytes, 64 files of at most 1 MiB each, 256 commands of at most 1024 arguments,
+32 users, 64 keys per user). **`#cloud-config` is refused** with an error that
+points here: the YAML format is not supported.
 
-```yaml
-#cloud-config
-hostname: web1
-users:
-  - name: openbsd
-    ssh_authorized_keys:
-      - ssh-ed25519 AAAA... me@laptop
-write_files:
-  - path: /etc/motd
-    content: hello
-    permissions: "0644"
-    encoding: b64        # optional, text by default
-runcmd:
-  - [ls, -l, /]          # exec form, no shell
-  - echo done            # string form
+```hcl
+#guest-init
+locals {
+  site = "paris"
+}
+
+hostname = "web-${local.site}-${instance.id}"
+
+user "openbsd" {
+  ssh_authorized_keys = [
+    "ssh-ed25519 AAAA... me@laptop",
+  ]
+}
+
+file "/etc/motd" {
+  content     = "hello from ${instance.hostname}\n"
+  permissions = "0644"          # octal, at most 0777; default 0644
+}
+
+file "/etc/blob" {
+  content = base64decode("aGVsbG8=")   # replaces cloud-config `encoding: b64`
+}
+
+run = [
+  ["ls", "-l", "/"],            # argv, no shell
+  ["sh", "-c", "echo done"],    # ask for a shell explicitly
+]
 ```
+
+Schema: `hostname` (string), `locals { NAME = expr }`, `user "NAME" {
+ssh_authorized_keys = [..] }`, `file "ABSOLUTE-PATH" { content, permissions }`,
+and `run`, a list of argv lists. `run` entries are never passed to a shell.
+Paths must be absolute, without `..` or NUL; the size cap on `content` applies
+after evaluation.
+
+Variables: `instance.id`, `instance.name`, `instance.hostname`,
+`instance.availability_zone`, `instance.project_id` (strings, `""` when the
+datasource did not provide them), `meta` (map of strings, the instance user
+metadata; empty when none), `os` (`runtime.GOOS`) and `local.NAME` (or
+`local["NAME"]`). Locals may refer to each other in any order; a cycle, a
+duplicate or an unknown local is an error. A missing value is empty, never
+unknown. Literal `${` and `%{` are written `$${` and `%%{`; heredocs (`<<EOT`,
+`<<-EOT`) and template directives (`%{ if }`, `%{ for }`) work.
+
+Functions: a fixed, pure table; the output depends only on the document and
+the instance data. The Terraform-compatible string, numeric, collection and
+encoding set (`format`, `join`, `split`, `replace`, `regex`, `lower`, `upper`,
+`trimspace`, `substr`, `length`, `lookup`, `merge`, `concat`, `keys`,
+`jsonencode`, `jsondecode`, `formatdate`, `timeadd`, `range`, `parseint`, `min`,
+`max`, ...) plus `base64encode`, `base64decode`, `cidrhost`, `cidrnetmask` and
+`cidrsubnet`. There is **no** `env`, `file`, `templatefile`, `timestamp` or
+`uuid` (they fail as unknown functions): the document cannot read the host and
+cannot differ between two evaluations.
 
 User data starting with `#!` is written to the state directory and executed
 (with `--exec-timeout`). Anything else is ignored: one log line, recorded once
@@ -157,13 +200,15 @@ prints later goes on landing in the log file.
     The home is then opened as its own `os.Root` and the `.ssh` mkdir, read,
     write and chown all go through it, so a process of that user swapping
     `~/.ssh` for a link to another directory cannot redirect them.
-  - `write_files` (and every other path): the final component may not be a
+  - `file` blocks (and every other path): the final component may not be a
     symlink; intermediate symlinks are followed as long as they stay inside
     `--root`. That is not a privilege boundary: user data can already run any
-    command as root, so `write_files` has the same authority as `runcmd`.
+    command as root, so `file` has the same authority as `run`. For the same reason the
+    document's expression evaluation is bounded by the input cap but not
+    otherwise by CPU or memory.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
-- Parsers are fuzzed (`FuzzParseCloudConfig`, `FuzzParseMeta`,
+- Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
   `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR

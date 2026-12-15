@@ -18,7 +18,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/cloud-boot/guest-init/internal/cloudconfig"
+	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 	"github.com/cloud-boot/guest-init/internal/platform"
@@ -208,10 +208,10 @@ func (a *Agent) runningPath(id, action string) string {
 //
 //   - idempotent ones (hostname, host keys, authorized_keys): marked done after
 //     they succeed, retried at the next boot when they fail;
-//   - user code (a #! script, the write_files and runcmd of a #cloud-config):
+//   - user code (a #! script, the file blocks and run commands of a #guest-init document):
 //     marked BEFORE it runs, as cloud-init does (FileSemaphores._acquire writes
 //     the marker, then runs the step). It is never replayed: a script that
-//     reboots the machine, or a runcmd that fails after an earlier one created a
+//     reboots the machine, or a run command that fails after an earlier one created a
 //     user, must not run again. A failure is recorded in <action>.failed next to
 //     the marker and reported at this boot only.
 func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
@@ -219,7 +219,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	if !datasource.ValidInstanceID(id) {
 		return fmt.Errorf("instance id %q is not safe", id)
 	}
-	var cc *cloudconfig.Config
+	var cc *config.Config
 	var script []byte
 	var ccErr error
 	unsupported := false
@@ -227,9 +227,9 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	case len(strings.TrimSpace(string(ud))) == 0:
 	case strings.HasPrefix(string(ud), "#!"):
 		script = ud
-	case cloudconfig.HasHeader(ud):
+	case config.HasHeader(ud), config.IsLegacy(ud):
 		var err error
-		if cc, err = cloudconfig.Parse(ud); err != nil {
+		if cc, err = config.Parse(ud, d); err != nil {
 			ccErr = err
 		}
 	default:
@@ -316,14 +316,14 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	step("authkeys", false, func() error { return a.authKeys(d, cc) })
 	if unsupported {
 		step("user-data-unsupported", true, func() error {
-			a.logf("user-data: unsupported format (want #! script or #cloud-config), ignored")
+			a.logf("user-data: unsupported format (want a #! script or a #guest-init document), ignored")
 			return nil
 		})
 	}
 	if ccErr != nil {
-		step("cloud-config", true, func() error { return ccErr })
+		step("config", true, func() error { return ccErr })
 	} else if cc != nil {
-		step("cloud-config", true, func() error { return a.cloudConfig(ctx, cc) })
+		step("config", true, func() error { return a.applyConfig(ctx, cc) })
 	}
 	if script != nil {
 		step("user-data-script", true, func() error { return a.runScript(ctx, id, script) })
@@ -331,7 +331,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	return errors.Join(errs...)
 }
 
-func (a *Agent) hostname(d *datasource.Data, cc *cloudconfig.Config) error {
+func (a *Agent) hostname(d *datasource.Data, cc *config.Config) error {
 	name := d.Meta.Hostname
 	if cc != nil && cc.Hostname != "" {
 		name = cc.Hostname
@@ -339,7 +339,7 @@ func (a *Agent) hostname(d *datasource.Data, cc *cloudconfig.Config) error {
 	if name == "" {
 		return nil
 	}
-	if err := cloudconfig.ValidHostname(name); err != nil {
+	if err := config.ValidHostname(name); err != nil {
 		return err
 	}
 	if err := a.Root.WriteFile(a.Platform.HostnameFile, []byte(name+"\n"), 0o644); err != nil {
@@ -507,7 +507,7 @@ func (a *Agent) lookup(name string) (*account, error) {
 	return nil, fmt.Errorf("user %q does not exist (guest-init does not create users)", name)
 }
 
-func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
+func (a *Agent) authKeys(d *datasource.Data, cc *config.Config) error {
 	want := map[string][]string{}
 	var meta []string
 	names := make([]string, 0, len(d.Meta.PublicKeys))
@@ -525,7 +525,7 @@ func (a *Agent) authKeys(d *datasource.Data, cc *cloudconfig.Config) error {
 	var errs []error
 	for _, k := range meta {
 		k = strings.TrimSpace(k)
-		if err := cloudconfig.ValidKey(k); err != nil {
+		if err := config.ValidKey(k); err != nil {
 			errs = append(errs, fmt.Errorf("metadata key skipped: %w", err))
 			continue
 		}
@@ -669,21 +669,15 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	return nil
 }
 
-func (a *Agent) cloudConfig(ctx context.Context, cc *cloudconfig.Config) error {
+func (a *Agent) applyConfig(ctx context.Context, cc *config.Config) error {
 	for _, w := range cc.WriteFiles {
 		if err := a.Root.WriteFile(w.Path, w.Data, fs.FileMode(w.Perm)); err != nil {
-			return fmt.Errorf("write_files %s: %w", w.Path, err)
+			return fmt.Errorf("file %s: %w", w.Path, err)
 		}
 	}
 	for i, c := range cc.RunCmd {
-		var err error
-		if c.Shell != "" {
-			err = a.run(ctx, "/bin/sh", "-c", c.Shell)
-		} else {
-			err = a.run(ctx, c.Argv[0], c.Argv[1:]...)
-		}
-		if err != nil {
-			return fmt.Errorf("runcmd[%d]: %w", i, err)
+		if err := a.run(ctx, c.Argv[0], c.Argv[1:]...); err != nil {
+			return fmt.Errorf("run[%d]: %w", i, err)
 		}
 	}
 	return nil

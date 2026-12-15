@@ -378,24 +378,24 @@ func TestInstallKeysChownError(t *testing.T) {
 
 func TestRuncmdErrorIndex(t *testing.T) {
 	e := setup(t)
-	cc := "#cloud-config\nruncmd:\n  - [true]\n  - [touch, /x]\n  - [never]\n"
+	cc := "#guest-init\nrun = [[\"true\"], [\"touch\", \"/x\"], [\"never\"]]\n"
 	d := data("id-1", cc)
 	e.run.fail = "touch"
 	err := e.a.Apply(context.Background(), d)
-	mustContain(t, err, "cloud-config: runcmd[1]: boom")
+	mustContain(t, err, "config: run[1]: boom")
 	if e.run.count("never") != 0 {
-		t.Error("runcmd continued after a failure")
+		t.Error("run continued after a failure")
 	}
 	// User code is marked BEFORE it runs and the failure is recorded.
-	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config")); err != nil {
-		t.Error("cloud-config not marked")
+	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/config")); err != nil {
+		t.Error("config not marked")
 	}
-	mustContain(t, errors.New(read(t, filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config.failed"))), "runcmd[1]: boom")
+	mustContain(t, errors.New(read(t, filepath.Join(e.dir, "var/lib/guest-init/id-1/config.failed"))), "run[1]: boom")
 
 	e = setup(t)
-	e.run.fail = "/bin/sh"
-	err = e.a.Apply(context.Background(), data("id-2", "#cloud-config\nruncmd:\n  - echo hi\n"))
-	mustContain(t, err, "runcmd[0]: boom")
+	e.run.fail = "echo"
+	err = e.a.Apply(context.Background(), data("id-2", "#guest-init\nrun = [[\"echo\", \"hi\"]]\n"))
+	mustContain(t, err, "run[0]: boom")
 }
 
 func TestRunScriptAbsError(t *testing.T) {

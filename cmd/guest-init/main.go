@@ -69,7 +69,7 @@ func runCmd() *cobra.Command {
 		Long: `Fetches instance data from the config drive and/or the metadata service,
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
-script or a strict #cloud-config subset (hostname, users, write_files, runcmd).
+script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
 the next boot; a new instance id runs everything again. With --root other than
@@ -90,7 +90,7 @@ the next boot; a new instance id runs everything again. With --root other than
 	f.StringVar(&o.console, "console", "", "also write the host key announcement to this file (e.g. /dev/console)")
 	f.DurationVar(&o.timeout, "request-timeout", 5*time.Second, "metadata service per-request timeout")
 	f.IntVar(&o.retries, "retries", 5, "metadata service retries per request")
-	f.DurationVar(&o.scriptTimeout, "exec-timeout", 10*time.Minute, "limit for each script or runcmd command")
+	f.DurationVar(&o.scriptTimeout, "exec-timeout", 10*time.Minute, "limit for each script or run command")
 	return cmd
 }
 
