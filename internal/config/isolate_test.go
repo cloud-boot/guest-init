@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -61,6 +62,31 @@ func TestIsolatedKilledChildIsAnError(t *testing.T) {
 	}
 }
 
+// What the child returns is what Parse returns, errors included. It runs before
+// the failure table: a wrong guard on the result then fails here by assertion.
+func TestIsolatedMatchesParse(t *testing.T) {
+	const good = "#guest-init\nhostname = \"web-${instance.name}\"\n" +
+		"file \"/etc/motd\" {\n  content = \"hi\"\n  permissions = \"0600\"\n}\n" +
+		"user \"root\" {\n  ssh_authorized_keys = [\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]\n}\n" +
+		"run = [[\"echo\", \"a\"], [\"true\"]]\n"
+	d := &datasource.Data{Source: "test", Version: "2018-08-27", Meta: datasource.Meta{UUID: "u-1", Name: "n1"}}
+	want, werr := Parse([]byte(good), d)
+	got, gerr := ParseIsolated([]byte(good), d)
+	if (werr == nil) != (gerr == nil) || (werr != nil && werr.Error() != gerr.Error()) {
+		t.Fatalf("Parse: %v; ParseIsolated: %v", werr, gerr)
+	}
+	if werr == nil && !reflect.DeepEqual(want, got) {
+		t.Errorf("Parse: %+v\nParseIsolated: %+v", want, got)
+	}
+	for _, bad := range []string{"#guest-init\nhostname = \"-\"\n", "#guest-init\nnope = 1\n", "#guest-init\nhostname = jsondecode(\"{\")\n"} {
+		_, werr := Parse([]byte(bad), d)
+		_, gerr := ParseIsolated([]byte(bad), d)
+		if werr == nil || gerr == nil || werr.Error() != gerr.Error() {
+			t.Errorf("%q: Parse: %v; ParseIsolated: %v", bad, werr, gerr)
+		}
+	}
+}
+
 func TestIsolatedChildFailures(t *testing.T) {
 	const doc = "#guest-init\n"
 	cpuWant, cpuMax := "evaluator failed", 8*time.Second
@@ -109,8 +135,13 @@ func TestIsolatedChildFailures(t *testing.T) {
 }
 
 func TestIsolatedInputCaps(t *testing.T) {
+	// No child can start: only the check in the agent can say "exceeds".
+	withChild(t, ChildSpec{Exe: "/nonexistent/evaluator", Timeout: time.Second, MaxOutput: 1 << 10})
 	if _, err := ParseIsolated(make([]byte, MaxInput+1), nil); err == nil || !strings.Contains(err.Error(), "exceeds") {
 		t.Errorf("a document over the cap gave %v", err)
+	}
+	if _, err := ParseIsolated(make([]byte, MaxInput), nil); err == nil || strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("a document at the cap gave %v, want the child to be started", err)
 	}
 	d := &datasource.Data{Meta: datasource.Meta{Name: strings.Repeat("a", MaxChildInput)}}
 	if _, err := ParseIsolated([]byte("#guest-init\n"), d); err == nil || !strings.Contains(err.Error(), "instance data") {
@@ -118,27 +149,29 @@ func TestIsolatedInputCaps(t *testing.T) {
 	}
 }
 
-// What the child returns is what Parse returns, errors included.
-func TestIsolatedMatchesParse(t *testing.T) {
-	const good = "#guest-init\nhostname = \"web-${instance.name}\"\n" +
-		"file \"/etc/motd\" {\n  content = \"hi\"\n  permissions = \"0600\"\n}\n" +
-		"user \"root\" {\n  ssh_authorized_keys = [\"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]\n}\n" +
-		"run = [[\"echo\", \"a\"], [\"true\"]]\n"
-	d := &datasource.Data{Source: "test", Version: "2018-08-27", Meta: datasource.Meta{UUID: "u-1", Name: "n1"}}
-	want, werr := Parse([]byte(good), d)
-	got, gerr := ParseIsolated([]byte(good), d)
-	if (werr == nil) != (gerr == nil) || (werr != nil && werr.Error() != gerr.Error()) {
-		t.Fatalf("Parse: %v; ParseIsolated: %v", werr, gerr)
+func TestHelpersClipAndNote(t *testing.T) {
+	if got := clip(strings.Repeat("x", maxChildNote+1)); len(got) != maxChildNote {
+		t.Errorf("clip over the cap kept %d bytes", len(got))
 	}
-	if werr == nil && !reflect.DeepEqual(want, got) {
-		t.Errorf("Parse: %+v\nParseIsolated: %+v", want, got)
+	if got := clip(strings.Repeat("x", maxChildNote)); len(got) != maxChildNote {
+		t.Errorf("clip at the cap kept %d bytes", len(got))
 	}
-	for _, bad := range []string{"#guest-init\nhostname = \"-\"\n", "#guest-init\nnope = 1\n", "#guest-init\nhostname = jsondecode(\"{\")\n"} {
-		_, werr := Parse([]byte(bad), d)
-		_, gerr := ParseIsolated([]byte(bad), d)
-		if werr == nil || gerr == nil || werr.Error() != gerr.Error() {
-			t.Errorf("%q: Parse: %v; ParseIsolated: %v", bad, werr, gerr)
-		}
+	if got := note(nil); got != "" {
+		t.Errorf("note(nil) = %q", got)
+	}
+	if got := note([]byte(" boom \n")); got != ": boom" {
+		t.Errorf("note = %q", got)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
+
+func TestRunChildReadError(t *testing.T) {
+	var out bytes.Buffer
+	if err := RunChild(failingReader{}, &out); err == nil || !strings.Contains(err.Error(), "read failed") {
+		t.Errorf("an unreadable stdin gave %v", err)
 	}
 }
 
@@ -183,6 +216,11 @@ func TestRunChildProtocol(t *testing.T) {
 func TestCapWriter(t *testing.T) {
 	// stderr keeps the head and never fails.
 	w := &capWriter{max: 4}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a stderr writer without a kill switch failed: %v", r)
+		}
+	}()
 	if n, err := w.Write([]byte("abcdefgh")); n != 8 || err != nil || w.buf.String() != "abcd" || w.over {
 		t.Errorf("stderr writer: %d, %v, %q, over=%v", n, err, w.buf.String(), w.over)
 	}

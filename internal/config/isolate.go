@@ -79,18 +79,13 @@ func ParseIsolated(b []byte, d *datasource.Data) (*Config, error) {
 	if d != nil {
 		env.Source, env.Version, env.Meta = d.Source, d.Version, d.Meta
 	}
-	in, err := json.Marshal(env)
-	if err != nil {
-		return nil, fmt.Errorf("config: %w", err)
-	}
+	in, _ := json.Marshal(env) // strings, bytes and a string map: cannot fail
 	if len(in) > MaxChildInput {
 		return nil, fmt.Errorf("config: instance data is %d bytes, over the %d cap", len(in), MaxChildInput)
 	}
 	exe := Child.Exe
 	if exe == "" {
-		if exe, err = os.Executable(); err != nil {
-			return nil, fmt.Errorf("config: evaluator: %w", err)
-		}
+		exe, _ = os.Executable() // on failure exe is empty and starting it fails below
 	}
 	args := Child.Args
 	if args == nil {
