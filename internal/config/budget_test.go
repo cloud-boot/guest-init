@@ -41,6 +41,35 @@ func bombs() map[string]string {
 	}
 }
 
+// TestValueSizeUnread is first in the file on purpose: a null or unknown value
+// costs its overhead only and is never read, and a regression must fail HERE,
+// by assertion, before a later test crashes on it.
+func TestValueSizeUnread(t *testing.T) {
+	for name, v := range map[string]cty.Value{
+		"null string":     cty.NullVal(cty.String),
+		"unknown string":  cty.UnknownVal(cty.String),
+		"null list":       cty.NullVal(cty.List(cty.String)),
+		"unknown object":  cty.UnknownVal(cty.EmptyObject),
+		"null in a tuple": cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.UnknownVal(cty.Number)}),
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: valueSize read a value it must not: %v", name, r)
+				}
+			}()
+			got := valueSize(v, 1<<30)
+			want := int64(valueOverhead / 8)
+			if v.Type().IsTupleType() {
+				want *= 3
+			}
+			if got != want {
+				t.Errorf("%s: size %d, want %d", name, got, want)
+			}
+		}()
+	}
+}
+
 // TestBombsAreRefused asserts a REFUSAL, in bounded memory, under a memory
 // limit: a regression must show as a failed test, not as a killed runner.
 func TestBombsAreRefused(t *testing.T) {
@@ -189,30 +218,6 @@ func TestValueSize(t *testing.T) {
 		if got := valueSize(c.v, 1<<30); got < c.min {
 			t.Errorf("%s: size %d, want at least %d", c.name, got, c.min)
 		}
-	}
-	// A null or unknown value costs its overhead only, and is never read.
-	for name, v := range map[string]cty.Value{
-		"null string":     cty.NullVal(cty.String),
-		"unknown string":  cty.UnknownVal(cty.String),
-		"null list":       cty.NullVal(cty.List(cty.String)),
-		"unknown object":  cty.UnknownVal(cty.EmptyObject),
-		"null in a tuple": cty.TupleVal([]cty.Value{cty.NullVal(cty.String), cty.UnknownVal(cty.Number)}),
-	} {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					t.Errorf("%s: valueSize read a value it must not: %v", name, r)
-				}
-			}()
-			got := valueSize(v, 1<<30)
-			want := int64(valueOverhead / 8)
-			if v.Type().IsTupleType() {
-				want *= 3
-			}
-			if got != want {
-				t.Errorf("%s: size %d, want %d", name, got, want)
-			}
-		}()
 	}
 	// A big collection stops at the bound instead of walking it all.
 	elems := make([]cty.Value, 1000)
