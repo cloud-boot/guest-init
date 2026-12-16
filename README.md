@@ -207,6 +207,14 @@ instance generates its own keys and runs once.
 `--config-drive-dir`, `--config-drive-dev`, `--state-dir`, `--console`,
 `--request-timeout`, `--retries`, `--exec-timeout`.
 
+## Platforms
+
+OpenBSD is the target. Linux and macOS build and are tested in CI. Windows
+builds (`GOOS=windows`) and its unit tests run on `windows-latest`, but no
+Windows feature exists yet: operations that need Unix facilities (hostname,
+`/etc/passwd`, SSH keys, rc.d) return `platform: not supported on this OS`
+instead of succeeding silently. Service and raw-device support are later steps.
+
 ## Roadmap
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
