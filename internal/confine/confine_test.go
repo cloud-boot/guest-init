@@ -31,6 +31,7 @@ func TestCleanRefusals(t *testing.T) {
 }
 
 func TestWriteReadRoundTrip(t *testing.T) {
+	skipUnixPerms(t)
 	r, d := open(t)
 	if err := r.MkdirAll("/etc/ssh", 0o755); err != nil {
 		t.Fatal(err)

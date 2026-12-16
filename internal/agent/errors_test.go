@@ -87,6 +87,7 @@ func TestHostnameEmptyIsNoop(t *testing.T) {
 }
 
 func TestHostnameFileWriteError(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	e.a.Platform.HostnameFile = "/etc/passwd/myname"
 	var set string
@@ -127,6 +128,7 @@ func TestLiveHostnameIsSet(t *testing.T) {
 }
 
 func TestHostKeysReadDirError(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	if err := os.RemoveAll(filepath.Join(e.dir, "etc/ssh")); err != nil {
 		t.Fatal(err)
@@ -155,6 +157,7 @@ func TestHostKeysMissingDirTolerated(t *testing.T) {
 }
 
 func TestHostKeysRemoveError(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	readOnly(t, filepath.Join(e.dir, "etc/ssh"))
 	err := e.a.hostKeys(context.Background())
@@ -336,6 +339,7 @@ func TestInstallKeysReadError(t *testing.T) {
 }
 
 func TestInstallKeysWriteError(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	ssh := filepath.Join(e.dir, "home/openbsd/.ssh")
 	if err := os.MkdirAll(ssh, 0o700); err != nil {
@@ -353,6 +357,7 @@ func TestInstallKeysWriteError(t *testing.T) {
 }
 
 func TestInstallKeysChownError(t *testing.T) {
+	skipUnixPerms(t)
 	skipRoot(t)
 	e := setup(t)
 	old := geteuid

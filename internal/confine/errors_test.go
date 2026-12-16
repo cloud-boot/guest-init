@@ -151,6 +151,7 @@ func TestWriteOnDirectory(t *testing.T) {
 }
 
 func TestWriteStatError(t *testing.T) {
+	skipUnixPerms(t)
 	skipIfRoot(t)
 	r, d := open(t)
 	ro := filepath.Join(d, "ro")
@@ -172,6 +173,7 @@ func TestWriteStatError(t *testing.T) {
 }
 
 func TestWriteParentAndCreateErrors(t *testing.T) {
+	skipUnixPerms(t)
 	skipIfRoot(t)
 	r, d := open(t)
 	ro := filepath.Join(d, "ro")
@@ -219,6 +221,7 @@ func TestWriteFailureLeavesNoTemp(t *testing.T) {
 }
 
 func TestRemoveChownMkdir(t *testing.T) {
+	skipUnixPerms(t)
 	r, d := open(t)
 	if err := r.Remove("/absent"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Remove absent: %v", err)
@@ -280,6 +283,7 @@ func TestBadPathErrorComesFromClean(t *testing.T) {
 }
 
 func TestWriteErrorsAreThePermissionErrors(t *testing.T) {
+	skipUnixPerms(t)
 	skipIfRoot(t)
 	r, d := open(t)
 	ro := filepath.Join(d, "ro")

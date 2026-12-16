@@ -101,6 +101,7 @@ func TestOnceStepMarkerFailureDoesNotRun(t *testing.T) {
 }
 
 func TestFailureRecordWriteFailureReported(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	d := data("id-1", "#!/bin/sh\nexit 1\n")
 	// The marker is written, then the failure record is blocked by a directory
@@ -293,6 +294,7 @@ func TestNoSymlinksLstatError(t *testing.T) {
 }
 
 func TestMissingHomeCreated(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	if err := os.RemoveAll(filepath.Join(e.dir, "home/openbsd")); err != nil {
 		t.Fatal(err)
@@ -310,6 +312,7 @@ func TestMissingHomeCreated(t *testing.T) {
 }
 
 func TestMissingHomeChownedWhenRoot(t *testing.T) {
+	skipUnixPerms(t)
 	skipRoot(t)
 	e := setup(t)
 	old := geteuid
@@ -399,6 +402,7 @@ func TestNoSymlinksWalk(t *testing.T) {
 }
 
 func TestHomeMkdirErrorReported(t *testing.T) {
+	skipUnixPerms(t)
 	skipRoot(t)
 	e := setup(t)
 	if err := os.Chmod(filepath.Join(e.dir, "home"), 0o500); err != nil {
