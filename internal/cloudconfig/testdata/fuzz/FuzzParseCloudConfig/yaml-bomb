@@ -1,2 +1,0 @@
-go test fuzz v1
-[]byte("#cloud-config\nruncmd: &a [x,x,x,x]\nhostname: &b [*a,*a,*a,*a]\n")

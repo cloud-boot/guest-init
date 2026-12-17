@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nhostname = \"h${length(setproduct(range(1000), range(1000)))}\"\n")

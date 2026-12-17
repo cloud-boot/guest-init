@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nhostname = env(\"HOME\")\nfile \"/etc/x\" {\n content = file(\"/etc/passwd\")\n}\n")

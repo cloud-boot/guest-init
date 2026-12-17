@@ -225,27 +225,27 @@ func TestFailedStepRetried(t *testing.T) {
 
 func TestCloudConfig(t *testing.T) {
 	e := setup(t)
-	cc := "#cloud-config\nhostname: web9\nusers:\n  - name: openbsd\n    ssh_authorized_keys:\n      - " + key2 +
-		"\nwrite_files:\n  - path: /etc/motd\n    content: hello\n    permissions: '0600'\nruncmd:\n  - echo hi\n  - [touch, /x]\n"
+	cc := "#guest-init\nhostname = \"web-${instance.id}\"\nuser \"openbsd\" {\n  ssh_authorized_keys = [\"" + key2 + "\"]\n}\n" +
+		"locals { greeting = \"hello ${instance.hostname}\" }\nfile \"/etc/motd\" {\n  content = local.greeting\n  permissions = \"0600\"\n}\nrun = [[\"echo\", \"hi\"], [\"touch\", \"/x\"]]\n"
 	if err := e.a.Apply(context.Background(), data("id-1", cc)); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "web9\n" {
+	if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "web-id-1\n" {
 		t.Errorf("hostname = %q", got)
 	}
-	if got := read(t, filepath.Join(e.dir, "etc/motd")); got != "hello" {
+	if got := read(t, filepath.Join(e.dir, "etc/motd")); got != "hello vm1" {
 		t.Errorf("motd = %q", got)
 	}
 	if got := read(t, filepath.Join(e.dir, "home/openbsd/.ssh/authorized_keys")); got != key1+"\n"+key2+"\n" {
 		t.Errorf("authorized_keys = %q", got)
 	}
-	var sh, touch bool
+	var echo, touch bool
 	for _, c := range e.run.calls {
-		sh = sh || (c.name == "/bin/sh" && c.args[0] == "-c" && c.args[1] == "echo hi")
+		echo = echo || (c.name == "echo" && c.args[0] == "hi")
 		touch = touch || (c.name == "touch" && c.args[0] == "/x")
 	}
-	if !sh || !touch {
-		t.Errorf("runcmd not run: %v", e.run.calls)
+	if !echo || !touch {
+		t.Errorf("run not executed: %v", e.run.calls)
 	}
 }
 
@@ -255,7 +255,7 @@ func TestWriteFilesConfined(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(e.dir, "esc")); err != nil {
 		t.Skip(err)
 	}
-	cc := "#cloud-config\nwrite_files:\n  - path: /esc/pwned\n    content: x\n"
+	cc := "#guest-init\nfile \"/esc/pwned\" {\n  content = \"x\"\n}\n"
 	if err := e.a.Apply(context.Background(), data("id-1", cc)); err == nil {
 		t.Error("write through escaping symlink succeeded")
 	}
@@ -281,15 +281,19 @@ func TestRefusals(t *testing.T) {
 	if err := e.a.Apply(ctx, data("id-1", "just some text")); err != nil || strings.Contains(e.out.String(), "unsupported format") {
 		t.Errorf("unsupported user-data logged again at the next boot: %v\n%s", err, e.out.String())
 	}
-	if err := e.a.Apply(ctx, data("id-2", "#cloud-config\nbogus: 1\n")); err == nil {
-		t.Error("unknown cloud-config key accepted")
+	if err := e.a.Apply(ctx, data("id-2", "#guest-init\nbogus = 1\n")); err == nil {
+		t.Error("unknown attribute accepted")
+	}
+	err := e.a.Apply(ctx, data("id-4", "#cloud-config\nhostname: a\n"))
+	if err == nil || !strings.Contains(err.Error(), "#guest-init") {
+		t.Errorf("#cloud-config not refused with a pointer to the HCL format: %v", err)
 	}
 	d := data("id-3", "")
 	d.Meta.Hostname = "a;reboot"
 	if err := e.a.Apply(ctx, d); err == nil {
 		t.Error("bad hostname accepted")
 	}
-	d = data("id-4", "")
+	d = data("id-5", "")
 	e.a.User = "nobody-here"
 	if err := e.a.Apply(ctx, d); err == nil {
 		t.Error("missing user accepted (users must not be created)")

@@ -23,7 +23,7 @@ guest-init version
    - regenerates the SSH host keys, restarts `sshd`, and prints the public
      keys to the console (see below);
    - runs a `#!` user-data script;
-   - or applies a strict `#cloud-config` subset.
+   - or applies a `#guest-init` HCL2 document (`#cloud-config` is refused).
 
 Two kinds of step, each with its own marker under
 `<state-dir>/<instance-id>/`:
@@ -33,12 +33,12 @@ Two kinds of step, each with its own marker under
   after the step succeeded; a failed step is retried at the next boot. The host
   keys are generated once: a failed announcement or `sshd` restart is retried
   alone and never regenerates the keys.
-- **User code** (a `#!` script, the `write_files` and `runcmd` of a
-  `#cloud-config`): the marker is written **before** the step runs, as cloud-init
+- **User code** (a `#!` script, the `file` blocks and `run` commands of a
+  `#guest-init` document): the marker is written **before** the step runs, as cloud-init
   does (`FileSemaphores._acquire` in
   [cloudinit/helpers.py](https://github.com/canonical/cloud-init/blob/main/cloudinit/helpers.py)),
   and the step is never replayed. A script that reboots the machine
-  (`syspatch; reboot`) therefore runs once, and a `runcmd` that fails after an
+  (`syspatch; reboot`) therefore runs once, and a `run` command that fails after an
   earlier one created a user does not repeat it. A failure is reported at that
   boot and recorded in `<action>.failed` next to the marker; later boots log it
   without running anything.
@@ -55,7 +55,7 @@ The login user is explicit.
 | others   | `root`           |
 
 Override with `--user NAME`. `meta_data.json` `public_keys` go to that user's
-`~/.ssh/authorized_keys`. A cloud-config `users[].ssh_authorized_keys` entry
+`~/.ssh/authorized_keys`. A `user` block's `ssh_authorized_keys`
 goes to the user it names. The user must already exist: guest-init does not
 create users (see the roadmap).
 
@@ -104,27 +104,70 @@ service. `configdrive` and `metadata` force one.
 
 The `Datasource` interface is small; EC2 and NoCloud are follow-ups.
 
-## Cloud-config subset
+## The `#guest-init` document (HCL2)
 
-User data starting with `#cloud-config` is parsed **strictly**: one YAML
-document, unknown keys are an error, sizes are capped.
+User data whose first line is `#guest-init` is an
+[HCL2](https://github.com/hashicorp/hcl/blob/main/hclsyntax/spec.md) document,
+parsed **strictly**: an unknown attribute or block, a repeated one, a syntax
+error or an invalid value refuses the whole document (nothing is applied), with
+`user-data:LINE:COL` where the parser knows it. Sizes are capped (input 65535
+bytes, 64 files of at most 1 MiB each, 256 commands of at most 1024 arguments,
+32 users, 64 keys per user). **`#cloud-config` is refused** with an error that
+points here: the YAML format is not supported.
 
-```yaml
-#cloud-config
-hostname: web1
-users:
-  - name: openbsd
-    ssh_authorized_keys:
-      - ssh-ed25519 AAAA... me@laptop
-write_files:
-  - path: /etc/motd
-    content: hello
-    permissions: "0644"
-    encoding: b64        # optional, text by default
-runcmd:
-  - [ls, -l, /]          # exec form, no shell
-  - echo done            # string form
+```hcl
+#guest-init
+locals {
+  site = "paris"
+}
+
+hostname = "web-${local.site}-${instance.id}"
+
+user "openbsd" {
+  ssh_authorized_keys = [
+    "ssh-ed25519 AAAA... me@laptop",
+  ]
+}
+
+file "/etc/motd" {
+  content     = "hello from ${instance.hostname}\n"
+  permissions = "0644"          # octal, at most 0777; default 0644
+}
+
+file "/etc/blob" {
+  content = base64decode("aGVsbG8=")   # replaces cloud-config `encoding: b64`
+}
+
+run = [
+  ["ls", "-l", "/"],            # argv, no shell
+  ["sh", "-c", "echo done"],    # ask for a shell explicitly
+]
 ```
+
+Schema: `hostname` (string), `locals { NAME = expr }`, `user "NAME" {
+ssh_authorized_keys = [..] }`, `file "ABSOLUTE-PATH" { content, permissions }`,
+and `run`, a list of argv lists. `run` entries are never passed to a shell.
+Paths must be absolute, without `..` or NUL; the size cap on `content` applies
+after evaluation.
+
+Variables: `instance.id`, `instance.name`, `instance.hostname`,
+`instance.availability_zone`, `instance.project_id` (strings, `""` when the
+datasource did not provide them), `meta` (map of strings, the instance user
+metadata; empty when none), `os` (`runtime.GOOS`) and `local.NAME` (or
+`local["NAME"]`). Locals may refer to each other in any order; a cycle, a
+duplicate or an unknown local is an error. A missing value is empty, never
+unknown. Literal `${` and `%{` are written `$${` and `%%{`; heredocs (`<<EOT`,
+`<<-EOT`) and template directives (`%{ if }`, `%{ for }`) work.
+
+Functions: a fixed, pure table; the output depends only on the document and
+the instance data. The Terraform-compatible string, numeric, collection and
+encoding set (`format`, `join`, `split`, `replace`, `regex`, `lower`, `upper`,
+`trimspace`, `substr`, `length`, `lookup`, `merge`, `concat`, `keys`,
+`jsonencode`, `jsondecode`, `formatdate`, `timeadd`, `range`, `parseint`, `min`,
+`max`, ...) plus `base64encode`, `base64decode`, `cidrhost`, `cidrnetmask` and
+`cidrsubnet`. There is **no** `env`, `file`, `templatefile`, `timestamp` or
+`uuid` (they fail as unknown functions): the document cannot read the host and
+cannot differ between two evaluations.
 
 User data starting with `#!` is written to the state directory and executed
 (with `--exec-timeout`). Anything else is ignored: one log line, recorded once
@@ -157,13 +200,56 @@ prints later goes on landing in the log file.
     The home is then opened as its own `os.Root` and the `.ssh` mkdir, read,
     write and chown all go through it, so a process of that user swapping
     `~/.ssh` for a link to another directory cannot redirect them.
-  - `write_files` (and every other path): the final component may not be a
+  - `file` blocks (and every other path): the final component may not be a
     symlink; intermediate symlinks are followed as long as they stay inside
     `--root`. That is not a privilege boundary: user data can already run any
-    command as root, so `write_files` has the same authority as `runcmd`.
+    command as root, so `file` has the same authority as `run`.
+- Evaluating a document is bounded, because it is not covered by that
+  argument: a `run` bomb comes after the host keys and the authorized keys and
+  runs once, but the document is evaluated first, at every boot. Each `Parse`
+  has one evaluation budget of 16 MiB: every value evaluation produces (a
+  template part, a local, a collection element, a function result, one
+  iteration of a `for`) is charged its size plus 256 bytes, and past the total
+  the document is refused. One value (a local, a function result) is capped at
+  2 MiB. Before they allocate, `format` and `formatlist` refuse any width or
+  precision above 4096 and are charged from their arguments, `setproduct`
+  refuses more than 4096 elements, and `replace`, `regex_replace`, `indent`
+  and `join` are charged from their arguments. Unused locals count too. The
+  arguments of every function call and operator are charged before the call.
+  Numbers are arbitrary precision (`1e30000000` is a 10-byte literal that
+  prints 30 million digits): one beyond the float64 range (binary exponent
+  above 1100 or below -1100) is refused, as a literal, an argument or a
+  result, and a number is charged for the digits it prints. `regex`,
+  `regexall` and `regex_replace` refuse a pattern over 512 bytes or a subject
+  over 64 KiB, and the sum of pattern length x subject length over all calls
+  is capped at 2^26.
+- The budget cannot meter a library call that does unbounded work before it
+  has a result, so the evaluation runs in a child process (the agent's own
+  binary, hidden `config-eval` subcommand: the document on stdin, the evaluated
+  result as JSON on stdout) under RLIMIT_CPU (5 s, hard limit 6 s),
+  RLIMIT_DATA (512 MiB; darwin does not enforce it), a 256 MiB soft memory
+  limit, an empty environment (on FreeBSD and Windows, where the agent only
+  builds for development, the child runs without the two rlimits: the soft
+  memory limit and the wall timeout are its only bounds) and a wall timeout of 8 s, after which it is
+  killed by PID. The parent reads at most 48 MiB from it and validates the
+  result again as it validated the document. A child that crashes, hangs, is
+  killed or writes garbage is an ordinary refusal. A document that fails to
+  evaluate costs the `config` step alone: it is recorded in `config.failed`
+  and `config.evalfailed` BEFORE the metadata steps run (a kill of the agent
+  during them cannot make the next boot evaluate the document again), the
+  hostname, host keys and authorized keys from the metadata are still applied,
+  and a later boot does not evaluate the document again. A `run` command that
+  fails writes `config.failed` only: the document stays evaluable, so a
+  hostname or key step retried at the next boot still sees it. A document the
+  evaluator refuses (invalid, over a limit) is final at once. A failure that
+  may be transient (the child cannot start, times out, is killed or writes
+  garbage) is retried once in the same boot before it is recorded, so the
+  evaluation adds at most 2 x (8 s + 1 s pipe grace) = 18 s to a boot.
+  CI runs the tests on a real OpenBSD 7.9 VM (`openbsd` job), where
+  RLIMIT_DATA counts anonymous mappings.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
-- Parsers are fuzzed (`FuzzParseCloudConfig`, `FuzzParseMeta`,
+- Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
   `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
@@ -229,7 +315,7 @@ Service and raw-device support are later steps.
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
 datasources, `vendor_data`, a Linux implementation (the Linux files compile
-but are stubs), user creation, docs-site and landing pages.
+but are stubs), user creation.
 
 ## Development
 

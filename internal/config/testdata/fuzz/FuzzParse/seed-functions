@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nhostname = cidrhost(\"10.0.0.0/8\", 5)\nrun = [[\"echo\", base64decode(\"aGk=\"), join(\",\", range(3))]]\n")

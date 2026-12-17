@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloud-boot/guest-init/internal/agent"
+	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 	"github.com/cloud-boot/guest-init/internal/platform"
@@ -21,6 +22,10 @@ import (
 
 // version is set by the release build (-ldflags "-X main.version=...").
 var version = "dev"
+
+// limitChild is a variable so a test can run the evaluator subcommand without
+// limiting the test process itself.
+var limitChild = config.LimitChild
 
 // osExit allows tests to override os.Exit.
 var osExit = os.Exit
@@ -49,6 +54,16 @@ func RootCmd() *cobra.Command {
 		RunE:         func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
 	root.AddCommand(runCmd(), &cobra.Command{
+		// The evaluator child of a #guest-init document (see internal/config):
+		// the envelope on stdin, the result on stdout, under kernel limits.
+		Use:    config.ChildArg,
+		Hidden: true,
+		Args:   cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			limitChild()
+			return config.RunChild(cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}, &cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
 		Args:  cobra.NoArgs,
@@ -69,7 +84,7 @@ func runCmd() *cobra.Command {
 		Long: `Fetches instance data from the config drive and/or the metadata service,
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
-script or a strict #cloud-config subset (hostname, users, write_files, runcmd).
+script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
 the next boot; a new instance id runs everything again. With --root other than
@@ -90,7 +105,7 @@ the next boot; a new instance id runs everything again. With --root other than
 	f.StringVar(&o.console, "console", "", "also write the host key announcement to this file (e.g. /dev/console)")
 	f.DurationVar(&o.timeout, "request-timeout", 5*time.Second, "metadata service per-request timeout")
 	f.IntVar(&o.retries, "retries", 5, "metadata service retries per request")
-	f.DurationVar(&o.scriptTimeout, "exec-timeout", 10*time.Minute, "limit for each script or runcmd command")
+	f.DurationVar(&o.scriptTimeout, "exec-timeout", 10*time.Minute, "limit for each script or run command")
 	return cmd
 }
 

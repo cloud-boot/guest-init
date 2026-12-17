@@ -6,11 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 
+	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 )
@@ -135,8 +137,15 @@ func TestHostKeysReadDirError(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(e.dir, "etc/ssh"), "a file, not a directory")
 	err := e.a.hostKeys(context.Background())
-	if !errors.Is(err, syscall.ENOTDIR) {
-		t.Fatalf("error = %v, want ENOTDIR", err)
+	// Opening a regular file succeeds everywhere; reading it as a directory
+	// fails with ENOTDIR on Linux and macOS, but OpenBSD's getdents(2) answers
+	// EINVAL ("readdirent …: invalid argument", seen on the openbsd lane).
+	want := syscall.ENOTDIR
+	if runtime.GOOS == "openbsd" {
+		want = syscall.EINVAL
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("error = %v, want %v", err, want)
 	}
 	if len(e.run.calls) != 0 {
 		t.Errorf("ssh-keygen ran although /etc/ssh is unreadable: %v", e.run.calls)
@@ -378,24 +387,69 @@ func TestInstallKeysChownError(t *testing.T) {
 
 func TestRuncmdErrorIndex(t *testing.T) {
 	e := setup(t)
-	cc := "#cloud-config\nruncmd:\n  - [true]\n  - [touch, /x]\n  - [never]\n"
+	cc := "#guest-init\nrun = [[\"true\"], [\"touch\", \"/x\"], [\"never\"]]\n"
 	d := data("id-1", cc)
 	e.run.fail = "touch"
 	err := e.a.Apply(context.Background(), d)
-	mustContain(t, err, "cloud-config: runcmd[1]: boom")
+	mustContain(t, err, "config: run[1]: boom")
 	if e.run.count("never") != 0 {
-		t.Error("runcmd continued after a failure")
+		t.Error("run continued after a failure")
 	}
 	// User code is marked BEFORE it runs and the failure is recorded.
-	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config")); err != nil {
-		t.Error("cloud-config not marked")
+	if _, err := os.Stat(filepath.Join(e.dir, "var/lib/guest-init/id-1/config")); err != nil {
+		t.Error("config not marked")
 	}
-	mustContain(t, errors.New(read(t, filepath.Join(e.dir, "var/lib/guest-init/id-1/cloud-config.failed"))), "runcmd[1]: boom")
+	mustContain(t, errors.New(read(t, filepath.Join(e.dir, "var/lib/guest-init/id-1/config.failed"))), "run[1]: boom")
 
 	e = setup(t)
-	e.run.fail = "/bin/sh"
-	err = e.a.Apply(context.Background(), data("id-2", "#cloud-config\nruncmd:\n  - echo hi\n"))
-	mustContain(t, err, "runcmd[0]: boom")
+	e.run.fail = "echo"
+	err = e.a.Apply(context.Background(), data("id-2", "#guest-init\nrun = [[\"echo\", \"hi\"]]\n"))
+	mustContain(t, err, "run[0]: boom")
+}
+
+// A document that cannot be evaluated (here an evaluation bomb) costs the
+// config step alone: the hostname, the host keys and the authorized_keys,
+// which come from the metadata, are still applied; the failure is recorded
+// once, and a later boot does not evaluate the document again.
+func TestBrokenDocumentDoesNotStopMetadataSteps(t *testing.T) {
+	for name, doc := range map[string]string{
+		"bomb":   "#guest-init\nhostname = format(\"%200000000s\", \"\")\n",
+		"syntax": "#guest-init\nhostname = = \n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := setup(t)
+			err := e.a.Apply(context.Background(), data("id-1", doc))
+			mustContain(t, err, "config:")
+			if got := read(t, filepath.Join(e.dir, "etc/myname")); got != "vm1\n" {
+				t.Errorf("myname = %q, want the metadata hostname", got)
+			}
+			if got := read(t, filepath.Join(e.dir, "home/openbsd/.ssh/authorized_keys")); got != key1+"\n" {
+				t.Errorf("authorized_keys = %q", got)
+			}
+			if _, err := os.Stat(filepath.Join(e.dir, "etc/ssh/ssh_host_ed25519_key.pub")); err != nil {
+				t.Errorf("host keys: %v", err)
+			}
+			st := filepath.Join(e.dir, "var/lib/guest-init/id-1")
+			if read(t, filepath.Join(st, "config.failed")) == "" {
+				t.Error("empty failure record")
+			}
+			// Next boot: every step done, the failure is not replayed, and the
+			// document is not evaluated again.
+			calls := 0
+			old := parseConfig
+			parseConfig = func(b []byte, d *datasource.Data) (*config.Config, error) {
+				calls++
+				return old(b, d)
+			}
+			t.Cleanup(func() { parseConfig = old })
+			if err := e.a.Apply(context.Background(), data("id-1", doc)); err != nil {
+				t.Fatalf("second boot: %v", err)
+			}
+			if calls != 0 {
+				t.Errorf("the document was evaluated %d times at the second boot", calls)
+			}
+		})
+	}
 }
 
 func TestRunScriptAbsError(t *testing.T) {

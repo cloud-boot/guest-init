@@ -35,7 +35,7 @@ tasks:
   fuzz:
     desc: 20 s per fuzz target
     cmds:
-      - '{{.GO}} test -run=^$ -fuzz=^FuzzParseCloudConfig$ -fuzztime=20s ./internal/cloudconfig'
+      - '{{.GO}} test -run=^$ -fuzz=^FuzzParse$ -fuzztime=20s ./internal/config'
       - '{{.GO}} test -run=^$ -fuzz=^FuzzParseMeta$ -fuzztime=20s ./internal/datasource'
       - '{{.GO}} test -run=^$ -fuzz=^FuzzOpenImage$ -fuzztime=20s ./internal/datasource'
 

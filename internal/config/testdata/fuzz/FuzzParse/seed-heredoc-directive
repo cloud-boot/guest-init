@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\nfile \"/x\" {\n content = <<-EOT\n  %{ if strlen(os) > 0 }${os}%{ endif } $${x} %%{y}\n  EOT\n  permissions = \"0600\"\n}\n")
