@@ -185,7 +185,7 @@ func (r *Root) Chown(p string, uid, gid int) error {
 	if err != nil {
 		return err
 	}
-	return r.r.Lchown(n, uid, gid)
+	return lchown(r.r, n, uid, gid)
 }
 
 // WriteFile atomically replaces p with data: parents are created (0755), the

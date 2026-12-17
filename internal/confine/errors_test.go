@@ -221,12 +221,11 @@ func TestWriteFailureLeavesNoTemp(t *testing.T) {
 }
 
 func TestRemoveChownMkdir(t *testing.T) {
-	skipUnixPerms(t)
 	r, d := open(t)
 	if err := r.Remove("/absent"); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("Remove absent: %v", err)
 	}
-	if err := r.Chown("/absent", os.Getuid(), os.Getgid()); !errors.Is(err, fs.ErrNotExist) {
+	if err := r.Chown("/absent", os.Getuid(), os.Getgid()); unixPerms() && !errors.Is(err, fs.ErrNotExist) { // Windows: see chown_windows_test.go
 		t.Errorf("Chown absent: %v", err)
 	}
 	if err := r.MkdirAll("/a/b/c", 0o700); err != nil {
@@ -238,7 +237,7 @@ func TestRemoveChownMkdir(t *testing.T) {
 	if err := r.WriteFile("/a/b/c/f", []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Chown("/a/b/c/f", os.Getuid(), os.Getgid()); err != nil {
+	if err := r.Chown("/a/b/c/f", os.Getuid(), os.Getgid()); unixPerms() && err != nil {
 		t.Errorf("Chown own file: %v", err)
 	}
 	if err := r.Remove("/a/b/c/f"); err != nil {

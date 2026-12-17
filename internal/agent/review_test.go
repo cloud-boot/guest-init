@@ -294,7 +294,6 @@ func TestNoSymlinksLstatError(t *testing.T) {
 }
 
 func TestMissingHomeCreated(t *testing.T) {
-	skipUnixPerms(t)
 	e := setup(t)
 	if err := os.RemoveAll(filepath.Join(e.dir, "home/openbsd")); err != nil {
 		t.Fatal(err)
@@ -303,10 +302,10 @@ func TestMissingHomeCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(e.dir, "home/openbsd"))
-	if err != nil || st.Mode().Perm() != 0o755 {
+	if err != nil || (unixPerms() && st.Mode().Perm() != 0o755) { // Windows ACL step lifts the mode check
 		t.Fatalf("home: %v %v", st, err)
 	}
-	if st, _ := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh")); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh")); unixPerms() && st.Mode().Perm() != 0o700 {
 		t.Errorf(".ssh mode %v", st.Mode())
 	}
 }

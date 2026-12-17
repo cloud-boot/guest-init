@@ -5,6 +5,9 @@ import (
 	"testing"
 )
 
+// unixPerms reports whether Unix mode bits and chown are meaningful here.
+func unixPerms() bool { return runtime.GOOS != "windows" }
+
 // skipUnixPerms skips a test that asserts Unix permission bits, chown or
 // unreadable-directory errors, none of which Windows models. The Windows ACL
 // step (a later PR) replaces these skips with Windows-specific assertions.

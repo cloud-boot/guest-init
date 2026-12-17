@@ -211,9 +211,19 @@ instance generates its own keys and runs once.
 
 OpenBSD is the target. Linux and macOS build and are tested in CI. Windows
 builds (`GOOS=windows`) and its unit tests run on `windows-latest`, but no
-Windows feature exists yet: operations that need Unix facilities (hostname,
-`/etc/passwd`, SSH keys, rc.d) return `platform: not supported on this OS`
-instead of succeeding silently. Service and raw-device support are later steps.
+Windows feature exists yet. What happens today on Windows:
+
+- The portable steps run: datasources, the hostname file, host-key handling
+  through `ssh-keygen` if it is on `PATH`, and `authorized_keys` writes.
+- Only the live-mode hostname syscall (`SetHostname`) and the sshd restart
+  (`RestartSSHD`) return `platform: not supported on this OS`.
+- `confine.Chown` returns an error wrapping the same `ErrUnsupported`.
+- User lookup reads `/etc/passwd` inside the root: it reports "not found" (or
+  the read error) rather than `ErrUnsupported`. There is no rc.d handling.
+- Unix mode bits are not enforced; the tests that assert them are skipped on
+  Windows until the ACL step.
+
+Service and raw-device support are later steps.
 
 ## Roadmap
 
