@@ -39,7 +39,7 @@ func TestWriteReadRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(d, "etc/ssh/x"))
-	if err != nil || st.Mode().Perm() != 0o600 {
+	if err != nil || (unixPerms() && st.Mode().Perm() != 0o600) { // Windows ACL step lifts the mode check
 		t.Fatalf("stat %v %v", st, err)
 	}
 	b, err := r.ReadFile("/etc/ssh/x", 10)

@@ -101,6 +101,7 @@ func TestOnceStepMarkerFailureDoesNotRun(t *testing.T) {
 }
 
 func TestFailureRecordWriteFailureReported(t *testing.T) {
+	skipUnixPerms(t)
 	e := setup(t)
 	d := data("id-1", "#!/bin/sh\nexit 1\n")
 	// The marker is written, then the failure record is blocked by a directory
@@ -301,15 +302,16 @@ func TestMissingHomeCreated(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := os.Stat(filepath.Join(e.dir, "home/openbsd"))
-	if err != nil || st.Mode().Perm() != 0o755 {
+	if err != nil || (unixPerms() && st.Mode().Perm() != 0o755) { // Windows ACL step lifts the mode check
 		t.Fatalf("home: %v %v", st, err)
 	}
-	if st, _ := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh")); st.Mode().Perm() != 0o700 {
+	if st, _ := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh")); unixPerms() && st.Mode().Perm() != 0o700 {
 		t.Errorf(".ssh mode %v", st.Mode())
 	}
 }
 
 func TestMissingHomeChownedWhenRoot(t *testing.T) {
+	skipUnixPerms(t)
 	skipRoot(t)
 	e := setup(t)
 	old := geteuid
@@ -399,6 +401,7 @@ func TestNoSymlinksWalk(t *testing.T) {
 }
 
 func TestHomeMkdirErrorReported(t *testing.T) {
+	skipUnixPerms(t)
 	skipRoot(t)
 	e := setup(t)
 	if err := os.Chmod(filepath.Join(e.dir, "home"), 0o500); err != nil {

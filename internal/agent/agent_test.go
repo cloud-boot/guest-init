@@ -129,7 +129,7 @@ func TestApplyBasics(t *testing.T) {
 		t.Errorf("authorized_keys = %q", got)
 	}
 	st, _ := os.Stat(ak)
-	if st.Mode().Perm() != 0o600 {
+	if unixPerms() && st.Mode().Perm() != 0o600 { // Windows ACL step lifts this
 		t.Errorf("mode %v", st.Mode())
 	}
 	if strings.Contains(read(t, filepath.Join(e.dir, "etc/ssh/ssh_host_ed25519_key.pub")), "BAKED") {
