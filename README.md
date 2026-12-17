@@ -228,7 +228,9 @@ prints later goes on landing in the log file.
   binary, hidden `config-eval` subcommand: the document on stdin, the evaluated
   result as JSON on stdout) under RLIMIT_CPU (5 s, hard limit 6 s),
   RLIMIT_DATA (512 MiB; darwin does not enforce it), a 256 MiB soft memory
-  limit, an empty environment and a wall timeout of 8 s, after which it is
+  limit, an empty environment (on FreeBSD and Windows, where the agent only
+  builds for development, the child runs without the two rlimits: the soft
+  memory limit and the wall timeout are its only bounds) and a wall timeout of 8 s, after which it is
   killed by PID. The parent reads at most 48 MiB from it and validates the
   result again as it validated the document. A child that crashes, hangs, is
   killed or writes garbage is an ordinary refusal. A document that fails to
