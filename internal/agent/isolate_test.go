@@ -14,9 +14,42 @@ import (
 
 // TestMain makes this binary its own evaluator child: the agent's default
 // parseConfig starts os.Executable() with config.ChildArg.
+//
+// It also plays the misbehaving evaluators of the tests below, on every OS: a
+// child that hangs, and one that dies without answering. /bin/sleep and
+// /bin/sh exist on Unix only, and on Windows the "killed" case used to pass
+// for the wrong reason ("executable file not found" also reads "evaluator
+// failed").
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case hangArg:
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		case dieArg:
+			if p, err := os.FindProcess(os.Getpid()); err == nil {
+				_ = p.Kill()
+			}
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		}
+	}
 	config.ChildMain()
 	os.Exit(m.Run())
+}
+
+const (
+	hangArg = "-guest-init-test-hang"
+	dieArg  = "-guest-init-test-die"
+)
+
+func self(t *testing.T) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return exe
 }
 
 func withChild(t *testing.T, spec config.ChildSpec) {
@@ -35,8 +68,8 @@ func TestEvaluatorFailureDoesNotStopMetadataSteps(t *testing.T) {
 		spec config.ChildSpec
 		want string
 	}{
-		"hang":   {config.ChildSpec{Exe: "/bin/sleep", Args: []string{"60"}, Timeout: 300 * time.Millisecond, MaxOutput: 1 << 20}, "did not finish"},
-		"killed": {config.ChildSpec{Exe: "/bin/sh", Args: []string{"-c", "kill -9 $$"}, Timeout: 5 * time.Second, MaxOutput: 1 << 20}, "evaluator failed"},
+		"hang":   {config.ChildSpec{Exe: self(t), Args: []string{hangArg}, Timeout: 300 * time.Millisecond, MaxOutput: 1 << 20}, "did not finish"},
+		"killed": {config.ChildSpec{Exe: self(t), Args: []string{dieArg}, Timeout: 5 * time.Second, MaxOutput: 1 << 20}, "evaluator failed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			withChild(t, spec.spec)

@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -136,8 +137,15 @@ func TestHostKeysReadDirError(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(e.dir, "etc/ssh"), "a file, not a directory")
 	err := e.a.hostKeys(context.Background())
-	if !errors.Is(err, syscall.ENOTDIR) {
-		t.Fatalf("error = %v, want ENOTDIR", err)
+	// Opening a regular file succeeds everywhere; reading it as a directory
+	// fails with ENOTDIR on Linux and macOS, but OpenBSD's getdents(2) answers
+	// EINVAL ("readdirent …: invalid argument", seen on the openbsd lane).
+	want := syscall.ENOTDIR
+	if runtime.GOOS == "openbsd" {
+		want = syscall.EINVAL
+	}
+	if !errors.Is(err, want) {
+		t.Fatalf("error = %v, want %v", err, want)
 	}
 	if len(e.run.calls) != 0 {
 		t.Errorf("ssh-keygen ran although /etc/ssh is unreadable: %v", e.run.calls)
