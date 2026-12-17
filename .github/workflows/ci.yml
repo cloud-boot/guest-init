@@ -98,6 +98,18 @@ jobs:
           (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
           (cd internal/agent && ../../bin/agent.test -test.count=1)
           (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+      # The rc.d script is what starts the agent at boot, and no Go test runs
+      # it: install it with a stub in place of the agent, start it through
+      # rcctl(8) and the VM's own rc.subr(8), and check the stub was run with
+      # the script's flags. A script that cannot start the agent leaves the
+      # instance without its host keys and authorized_keys.
+      - name: rc.d script starts the agent
+        run: |
+          printf '#!/bin/sh\necho "$*" >/tmp/guest-init.args\n' >stub
+          sudo install -m 555 stub /usr/local/sbin/guest-init
+          sudo install -m 555 rc.d/guest_init /etc/rc.d/guest_init
+          sudo rcctl -f start guest_init
+          test "$(cat /tmp/guest-init.args)" = run
 
   cross-build:
     runs-on: ubuntu-latest
