@@ -25,8 +25,11 @@ daemon_timeout=3600
 rc_bg=NO
 rc_reload=NO
 
+# rc.subr(8) provides the rc_exec function (it runs its argument through
+# su -c as daemon_user, with daemon_class and daemon_rtable); there is no
+# ${rcexec} variable and no daemon_flags_extra.
 rc_start() {
-	${rcexec} "${daemon} ${daemon_flags} ${daemon_flags_extra} >/dev/console 2>&1"
+	rc_exec "${daemon} ${daemon_flags} >/dev/console 2>&1"
 }
 
 rc_check() {
