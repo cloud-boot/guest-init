@@ -1,0 +1,44 @@
+#!/bin/ksh
+#
+# rc.d(8) script for guest-init, the first-boot agent.
+# Install as /etc/rc.d/guest_init, then: rcctl enable guest_init
+# (rcctl appends it to pkg_scripts, so it runs after the base daemons).
+
+daemon="/usr/local/sbin/guest-init"
+daemon_flags="run"
+
+# rc.subr(8): daemon_timeout is the "maximum time in seconds to wait for the
+# start action to return", default 30. rc_cmd() (rc.subr, _rc_wait_for_start)
+# sends SIGALRM to the process started by rc_start once it is exceeded, which
+# would kill guest-init in the middle of a user-data script. The documented
+# place for a service-specific default is here, BEFORE sourcing rc.subr; an
+# administrator can still override it with guest_init_timeout in rc.conf.local.
+# guest-init bounds each script or run command by --exec-timeout (10 min); one hour
+# leaves room for a few of them. The boot waits for this one-shot: that is what
+# lets later rc.d scripts rely on the host keys and authorized_keys it installs.
+daemon_timeout=3600
+
+. /etc/rc.d/rc.subr
+
+# Not a daemon: run once, in the foreground, and log to the console so that
+# the host-key block reaches the serial console / Nova console-log.
+rc_bg=NO
+rc_reload=NO
+
+# rc.subr(8) provides the rc_exec function (it runs its argument through
+# su -c as daemon_user, with daemon_class and daemon_rtable); there is no
+# ${rcexec} variable and no daemon_flags_extra.
+rc_start() {
+	rc_exec "${daemon} ${daemon_flags} >/dev/console 2>&1"
+}
+
+rc_check() {
+	# One-shot: there is no process to look for.
+	return 1
+}
+
+rc_stop() {
+	return 0
+}
+
+rc_cmd $1

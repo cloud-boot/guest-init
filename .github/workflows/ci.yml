@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # Every pull request, whatever its base: a PR stacked on a feature
+  # branch must be tested too, or a wait on it sees no run at all.
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  race:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test -race -count=1 ./...
+
+  gofmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt -l must print nothing
+        run: test -z "$(gofmt -l .)"
+
+  govulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - run: govulncheck ./...
+
+  # The evaluator child runs under RLIMIT_DATA, which OpenBSD counts against
+  # anonymous mmap: run the real tests (bombs, isolation, agent) on a real
+  # OpenBSD VM. The test binaries are built on the runner; the VM only runs them.
+  openbsd:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: cpa.sh {0}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: build the test binaries for openbsd/amd64
+        shell: bash
+        env:
+          GOOS: openbsd
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+        run: |
+          mkdir -p bin
+          go test -c -o bin/config.test ./internal/config
+          go test -c -o bin/agent.test ./internal/agent
+          go test -c -o bin/guest-init.test ./cmd/guest-init
+      - name: start the OpenBSD VM
+        uses: cross-platform-actions/action@v1.8.0
+        with:
+          operating_system: openbsd
+          version: '7.9'
+          architecture: x86-64
+          sync_files: runner-to-vm
+      - name: tests
+        run: |
+          uname -a
+          (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
+          (cd internal/agent && ../../bin/agent.test -test.count=1)
+          (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+      # The rc.d script is what starts the agent at boot, and no Go test runs
+      # it: install it with a stub in place of the agent, start it through
+      # rcctl(8) and the VM's own rc.subr(8), and check the stub was run with
+      # the script's flags. A script that cannot start the agent leaves the
+      # instance without its host keys and authorized_keys.
+      - name: rc.d script starts the agent
+        run: |
+          printf '#!/bin/sh\necho "$*" >/tmp/guest-init.args\n' >stub
+          sudo install -m 555 stub /usr/local/sbin/guest-init
+          sudo install -m 555 rc.d/guest_init /etc/rc.d/guest_init
+          sudo rcctl -f start guest_init
+          test "$(cat /tmp/guest-init.args)" = run
+
+  cross-build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [openbsd, linux, freebsd, darwin, windows]
+        goarch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: go build -trimpath ./...
