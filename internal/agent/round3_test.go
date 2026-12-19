@@ -3,6 +3,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -142,6 +144,22 @@ func TestExecRunnerLogDirUnusable(t *testing.T) {
 	err := ExecRunner{Out: &bytes.Buffer{}, LogDir: filepath.Join(f, "sub")}.Run(context.Background(), "/bin/sh", "-c", "true")
 	if err == nil || !strings.Contains(err.Error(), "log file") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A log directory that cannot be made is reported with its cause, not with the
+// "no such file" of the open that would follow: for a run-once step this text is
+// all that is kept.
+func TestExecRunnerLogDirNotCreatable(t *testing.T) {
+	skipUnixPerms(t)
+	parent := t.TempDir()
+	readOnly(t, parent)
+	err := ExecRunner{Out: &bytes.Buffer{}, LogDir: filepath.Join(parent, "logs")}.Run(context.Background(), "/bin/sh", "-c", "true")
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("err = %v, want a permission error", err)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("err = %v, the open was tried in a directory that does not exist", err)
 	}
 }
 
