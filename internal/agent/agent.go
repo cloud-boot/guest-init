@@ -52,8 +52,8 @@ type Runner interface {
 // the run are read back from the file and printed on Out.
 type ExecRunner struct {
 	Out io.Writer
-	// LogDir holds one append-only <program>.log (mode 0600) per program. Empty
-	// means an unnamed temporary file, which is never kept.
+	// LogDir holds one append-only <program>.log (mode 0600) per program. It
+	// is required: when it is empty Run returns an error and runs nothing.
 	LogDir string
 }
 
@@ -65,8 +65,11 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 	if r.LogDir == "" {
 		return nil, errors.New("no log directory set")
 	}
-	// A directory that cannot be made is reported by the open below, once.
-	_ = os.MkdirAll(r.LogDir, 0o700)
+	// Returned here because the open below would only say "no such file", which
+	// hides the cause (a read-only or full file system, a permission).
+	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
+		return nil, err
+	}
 	return os.OpenFile(path.Join(r.LogDir, path.Base(name)+".log"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
 }
 
