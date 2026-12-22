@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/cloud-boot/guest-init/internal/datasource"
+	"github.com/cloud-boot/hcl2eval/pkg/hcl2eval"
+	"github.com/cloud-boot/hcl2eval/pkg/schema"
 )
 
 const goodKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host"
@@ -322,7 +324,7 @@ func TestCountBoundaries(t *testing.T) {
 
 func TestFileSizeCap(t *testing.T) {
 	text := func(n int) error {
-		_, err := newWriteFile(fileBlock{Path: "/x", Content: strings.Repeat("a", n)})
+		_, err := schema.Build(&schema.Document{Files: []schema.FileBlock{{Path: "/x", Content: strings.Repeat("a", n)}}})
 		return err
 	}
 	if err := text(MaxFileBytes); err != nil {
@@ -342,12 +344,12 @@ func TestFileSizeCapAppliesAfterEvaluation(t *testing.T) {
 
 func TestPermissionsBounds(t *testing.T) {
 	for _, p := range []string{"0000", "0777", "644", "0"} {
-		if _, err := newWriteFile(fileBlock{Path: "/x", Permissions: &p}); err != nil {
+		if _, err := schema.Build(&schema.Document{Files: []schema.FileBlock{{Path: "/x", Permissions: &p}}}); err != nil {
 			t.Errorf("%q: %v", p, err)
 		}
 	}
 	for _, p := range []string{"1000", "0778", "", "-1", "0o644"} {
-		if _, err := newWriteFile(fileBlock{Path: "/x", Permissions: &p}); err == nil {
+		if _, err := schema.Build(&schema.Document{Files: []schema.FileBlock{{Path: "/x", Permissions: &p}}}); err == nil {
 			t.Errorf("%q accepted", p)
 		}
 	}
@@ -429,12 +431,12 @@ func TestValidKey(t *testing.T) {
 
 func TestFunctionTableHasNoImpureFunction(t *testing.T) {
 	for _, n := range []string{"env", "file", "templatefile", "timestamp", "uuid", "bcrypt", "md5", "sha256", "fileexists", "abspath"} {
-		if _, ok := Functions()[n]; ok {
+		if _, ok := hcl2eval.Functions()[n]; ok {
 			t.Errorf("%s must not exist", n)
 		}
 	}
 	for _, n := range []string{"base64encode", "base64decode", "cidrhost", "cidrsubnet", "cidrnetmask", "format", "formatlist", "regex", "regexall", "jsonencode", "jsondecode", "csvdecode", "upper", "merge"} {
-		if _, ok := Functions()[n]; !ok {
+		if _, ok := hcl2eval.Functions()[n]; !ok {
 			t.Errorf("%s missing", n)
 		}
 	}

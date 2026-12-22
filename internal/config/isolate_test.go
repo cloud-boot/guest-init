@@ -5,13 +5,10 @@ package config
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"os"
-	"os/exec"
 	"reflect"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -27,18 +24,9 @@ func TestMain(m *testing.M) {
 		case "helper-busy":
 			// A loop that never allocates: only RLIMIT_CPU stops it. Go ignores
 			// SIGXCPU, so the hard limit (one second later) does the killing.
-			limitSelf(1, 0)
+			LimitChild()
 			for {
 			}
-		case "helper-limits":
-			var d0 syscall.Rlimit
-			_ = syscall.Getrlimit(syscall.RLIMIT_DATA, &d0)
-			limitSelf(7, 0) // 0 = no data limit: the data limit stays as it was
-			var c, d1 syscall.Rlimit
-			_ = syscall.Getrlimit(syscall.RLIMIT_CPU, &c)
-			_ = syscall.Getrlimit(syscall.RLIMIT_DATA, &d1)
-			fmt.Printf("cpu=%d/%d data-kept=%v\n", c.Cur, c.Max, d0 == d1)
-			os.Exit(0)
 		}
 	}
 	os.Exit(m.Run())
@@ -171,21 +159,6 @@ func TestIsolatedInputCaps(t *testing.T) {
 	}
 }
 
-func TestHelpersClipAndNote(t *testing.T) {
-	if got := clip(strings.Repeat("x", maxChildNote+1)); len(got) != maxChildNote {
-		t.Errorf("clip over the cap kept %d bytes", len(got))
-	}
-	if got := clip(strings.Repeat("x", maxChildNote)); len(got) != maxChildNote {
-		t.Errorf("clip at the cap kept %d bytes", len(got))
-	}
-	if got := note(nil); got != "" {
-		t.Errorf("note(nil) = %q", got)
-	}
-	if got := note([]byte(" boom \n")); got != ": boom" {
-		t.Errorf("note = %q", got)
-	}
-}
-
 type failingReader struct{}
 
 func (failingReader) Read([]byte) (int, error) { return 0, errors.New("read failed") }
@@ -197,7 +170,20 @@ func TestRunChildReadError(t *testing.T) {
 	}
 }
 
-// Every bomb of the corpus is refused through the child as well, in bounded
+// bombs are a sample of the hcl2eval bomb corpus (the full matrix lives in
+// that module); each must be refused through the child as well.
+func bombs() map[string]string {
+	return map[string]string{
+		"huge-number":        "#guest-init\nhostname = jsonencode(1e30000000)\n",
+		"format-float":       "#guest-init\nhostname = format(\"%f\", 1e10000000)\n",
+		"format-width":       "#guest-init\nhostname = format(\"%200000000s\", \"\")\n",
+		"setproduct":         "#guest-init\nhostname = \"h${length(setproduct(range(1000), range(1000)))}\"\n",
+		"conditional-number": "#guest-init\nhostname = true ? 1e30000000 : \"a\"\n",
+		"index-number":       "#guest-init\nhostname = {a = \"x\"}[1e30000000]\n",
+	}
+}
+
+// Every bomb of the sample is refused through the child as well, in bounded
 // time, and the child leaves nothing behind.
 func TestIsolatedBombs(t *testing.T) {
 	for name, doc := range bombs() {
@@ -232,40 +218,5 @@ func TestRunChildProtocol(t *testing.T) {
 	out.Reset()
 	if err := RunChild(strings.NewReader(`{"Doc":"bm9wZQ=="}`), &out); err != nil || !strings.Contains(out.String(), `"Error"`) {
 		t.Errorf("a refused document gave %v, %q", err, out.String())
-	}
-}
-
-func TestCapWriter(t *testing.T) {
-	// stderr keeps the head and never fails.
-	w := &capWriter{max: 4}
-	defer func() {
-		if r := recover(); r != nil {
-			t.Errorf("a stderr writer without a kill switch failed: %v", r)
-		}
-	}()
-	if n, err := w.Write([]byte("abcdefgh")); n != 8 || err != nil || w.buf.String() != "abcd" || w.over {
-		t.Errorf("stderr writer: %d, %v, %q, over=%v", n, err, w.buf.String(), w.over)
-	}
-	// stdout fails past the cap and kills.
-	killed := false
-	w = &capWriter{max: 4, cancel: func() { killed = true }}
-	if _, err := w.Write([]byte("abcd")); err != nil || w.over || killed {
-		t.Errorf("at the cap: %v over=%v killed=%v", err, w.over, killed)
-	}
-	if _, err := w.Write([]byte("e")); err == nil || !w.over || !killed || w.buf.String() != "abcd" {
-		t.Errorf("past the cap: %v over=%v killed=%v %q", err, w.over, killed, w.buf.String())
-	}
-}
-
-func TestLimitSelf(t *testing.T) {
-	if !strings.HasSuffix(os.Args[0], ".test") {
-		t.Skip("not a test binary")
-	}
-	out, err := exec.Command(os.Args[0], "helper-limits").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "cpu=7/8 data-kept=true\n"; string(out) != want {
-		t.Errorf("limits = %q, want %q", out, want)
 	}
 }
