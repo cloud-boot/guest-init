@@ -91,8 +91,9 @@ func TestCheckLinksNoStat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkLinks(fakeInfo{fi}, "x"); err == nil {
-		t.Fatal("accepted a file with no link count")
+	err = noCrash(t, func() error { return checkLinks(fakeInfo{fi}, "x") })
+	if err == nil || !strings.Contains(err.Error(), "link count") {
+		t.Fatalf("got %v, want a refusal naming the link count", err)
 	}
 	if err := checkLinks(fi, "x"); err != nil {
 		t.Fatalf("single link refused: %v", err)
@@ -173,7 +174,8 @@ func TestVetDirOwnerNoStat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := vetDirOwner(fakeInfo{fi}, "x"); err == nil {
-		t.Fatal("accepted a directory with no owner")
+	err = noCrash(t, func() error { return vetDirOwner(fakeInfo{fi}, "x") })
+	if err == nil || !strings.Contains(err.Error(), "its owner") {
+		t.Fatalf("got %v, want a refusal naming the owner", err)
 	}
 }

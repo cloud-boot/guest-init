@@ -219,7 +219,7 @@ func TestVetLogStatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	err = vetLog(f, "x")
+	err = noCrash(t, func() error { return vetLog(f, "x") })
 	// Windows reports a closed handle as "The handle is invalid" instead.
 	if err == nil || (runtime.GOOS != "windows" && !errors.Is(err, os.ErrClosed)) {
 		t.Fatalf("got %v", err)
@@ -270,6 +270,27 @@ func TestExecRunnerRefusesLinkedLogDir(t *testing.T) {
 	}
 	if ents, _ := os.ReadDir(real); len(ents) != 0 {
 		t.Fatalf("something was written through the link: %v", ents)
+	}
+}
+
+// noCrash runs f and returns its error. If f crashed (the guard it is meant to
+// test is gone, and code after it used a nil value) the test fails by an
+// assertion that says so, rather than by the crash.
+func noCrash(t *testing.T, f func() error) (err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("the refusal did not hold, the code ran on with nothing to read: %v", r)
+		}
+	}()
+	return f()
+}
+
+// A log directory that cannot be read is an error, not a directory to use.
+func TestVetLogDirMissing(t *testing.T) {
+	err := noCrash(t, func() error { return vetLogDir(filepath.Join(t.TempDir(), "absent")) })
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("got %v, want a not-exist error", err)
 	}
 }
 
