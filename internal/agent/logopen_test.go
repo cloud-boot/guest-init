@@ -217,7 +217,9 @@ func TestVetLogStatError(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if err := vetLog(f, "x"); !errors.Is(err, os.ErrClosed) {
+	err = vetLog(f, "x")
+	// Windows reports a closed handle as "The handle is invalid" instead.
+	if err == nil || (runtime.GOOS != "windows" && !errors.Is(err, os.ErrClosed)) {
 		t.Fatalf("got %v", err)
 	}
 }
