@@ -272,3 +272,17 @@ func TestExecRunnerRefusesLinkedLogDir(t *testing.T) {
 		t.Fatalf("something was written through the link: %v", ents)
 	}
 }
+
+// logDir returns a log directory that passes vetLogDir whatever the umask: a
+// TempDir is group-writable under umask 002, so chmod it explicitly.
+func logDir(t *testing.T) string {
+	t.Helper()
+	d := filepath.Join(t.TempDir(), "logs")
+	if err := os.Mkdir(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
