@@ -131,3 +131,67 @@ func TestOpenLogForcesMode(t *testing.T) {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
 }
+
+// The descriptor is judged, not the name: a directory handle and a closed file
+// are both refused.
+func TestVetLogJudgesDescriptor(t *testing.T) {
+	d, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if err := vetLog(d, "x"); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("directory descriptor: %v", err)
+	}
+	f, err := os.CreateTemp(t.TempDir(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := vetLog(f, "x"); err == nil {
+		t.Fatal("closed descriptor accepted")
+	}
+}
+
+// A rotation that cannot happen is an error that says so, and the log is not
+// opened.
+func TestOpenLogRotateFails(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "p.log")
+	if err := os.WriteFile(p, append(make([]byte, maxLogSize), 'x'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory in the way of the rename.
+	if err := os.MkdirAll(filepath.Join(p+".0", "d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := openLog(p)
+	if err == nil {
+		f.Close()
+		t.Fatal("rotation failure ignored")
+	}
+	if !strings.Contains(err.Error(), "rotate") {
+		t.Fatalf("error does not name the cause: %v", err)
+	}
+}
+
+// A path that cannot be examined, and one that cannot be opened, each give
+// their own error.
+func TestOpenLogErrorsNameTheStep(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "f")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// "f" is a file: looking inside it fails with something other than "absent".
+	// (Windows reports that as "absent" too, so only the open can fail there.)
+	_, err := openLog(filepath.Join(file, "x.log"))
+	if err == nil || (runtime.GOOS != "windows" && strings.Contains(err.Error(), "a symbolic link is refused")) {
+		t.Fatalf("lstat failure: %v", err)
+	}
+	// Absent directory: Lstat says "absent", the open fails.
+	_, err = openLog(filepath.Join(dir, "no", "x.log"))
+	if err == nil || !strings.Contains(err.Error(), "open ") {
+		t.Fatalf("open failure: %v", err)
+	}
+}

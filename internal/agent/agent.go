@@ -102,19 +102,25 @@ func openLog(p string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s (a symbolic link is refused): %w", p, err)
 	}
-	fi, err := f.Stat()
-	if err == nil && !fi.Mode().IsRegular() {
-		err = fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
-	}
-	// By descriptor, never by name: a name can be swapped for a link meanwhile.
-	if err == nil {
-		err = f.Chmod(0o600)
-	}
-	if err != nil {
+	if err := vetLog(f, p); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// vetLog judges the open descriptor f, which was opened as p: a regular file,
+// and mode 0600. By descriptor, never by name: a name can be swapped for a link
+// meanwhile.
+func vetLog(f *os.File, p string) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
+	}
+	return f.Chmod(0o600)
 }
 
 // Run implements Runner.
