@@ -3,11 +3,10 @@ module github.com/cloud-boot/guest-init
 go 1.27.5
 
 require (
+	github.com/cloud-boot/hcl2eval v0.1.1
 	github.com/go-filesystems/fat32 v0.15.1
 	github.com/go-filesystems/interface v0.6.0
 	github.com/go-filesystems/iso9660 v0.5.3
-	github.com/hashicorp/go-cty-funcs v0.1.0
-	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/spf13/cobra v1.10.2
 	github.com/zclconf/go-cty v1.20.1
 )
@@ -20,6 +19,8 @@ require (
 	github.com/go-volumes/gpt v0.3.0 // indirect
 	github.com/go-volumes/safeio v0.1.1 // indirect
 	github.com/google/go-cmp v0.6.0 // indirect
+	github.com/hashicorp/go-cty-funcs v0.1.0 // indirect
+	github.com/hashicorp/hcl/v2 v2.26.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
