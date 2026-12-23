@@ -102,12 +102,16 @@ func openLog(p string) (*os.File, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open %s (a symbolic link is refused): %w", p, err)
 	}
-	if err := vetLog(f, p); err != nil {
+	if err := vetFile(f, p); err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
 }
+
+// vetFile is vetLog; a variable so a test can make the check fail after an
+// open that succeeded, which a real file system only does in a race.
+var vetFile = vetLog
 
 // vetLog judges the open descriptor f, which was opened as p: a regular file,
 // and mode 0600. By descriptor, never by name: a name can be swapped for a link

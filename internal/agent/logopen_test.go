@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -193,5 +194,30 @@ func TestOpenLogErrorsNameTheStep(t *testing.T) {
 	_, err = openLog(filepath.Join(dir, "no", "x.log"))
 	if err == nil || !strings.Contains(err.Error(), "open ") {
 		t.Fatalf("open failure: %v", err)
+	}
+}
+
+// When the descriptor is refused after the open, openLog returns that error
+// and no file.
+func TestOpenLogRefusesAfterOpen(t *testing.T) {
+	want := errors.New("refused by vet")
+	old := vetFile
+	vetFile = func(*os.File, string) error { return want }
+	defer func() { vetFile = old }()
+	f, err := openLog(filepath.Join(t.TempDir(), "p.log"))
+	if f != nil || !errors.Is(err, want) {
+		t.Fatalf("got %v, %v", f, err)
+	}
+}
+
+// A descriptor that cannot be examined is refused with the reason.
+func TestVetLogStatError(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := vetLog(f, "x"); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("got %v", err)
 	}
 }
