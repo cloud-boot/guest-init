@@ -186,12 +186,23 @@ when it exits. So guest-init never waits for a daemon the program started in
 the background, and that daemon is never killed by a broken pipe: what it
 prints later goes on landing in the log file.
 
-The log file is opened without following a symbolic link (`O_NOFOLLOW`; on
-Windows a link or reparse point is refused by a prior check), anything that is
-not a regular file is refused, and the mode of a file that already exists is
-forced to 0600. When a log is larger than 4 MiB at the start of a run it is
-renamed to `<program>.log.0`, replacing the previous one, and a fresh file is
-opened: a program's logs stay near 8 MiB plus what one run writes.
+The log directory is checked first: a symbolic link or a non-directory is
+refused, and on unix so is one not owned by the effective user or writable by
+its group or others (guest-init does not repair someone else's directory; one it
+creates is 0700). The log file is then opened without following a symbolic link
+(`O_NOFOLLOW`, plus `O_NONBLOCK|O_NOCTTY`); on unix a file with more than one
+link is refused, anything that is not a regular file is refused (judged on the
+open descriptor), and the file is forced to mode 0600 and to the effective
+user's ownership. On Windows a link or reparse point is refused by a check made
+just before the open: a link swapped in between that check and the open is
+followed (there is no `O_NOFOLLOW`; creating a link needs a privilege there).
+
+When a log is larger than 4 MiB at the start of a run it is renamed to
+`<program>.log.0`, replacing the previous one, and a fresh file is opened. The
+bound is checked only then: a program's logs stay near 8 MiB plus what one run
+writes, but a background process the program left behind keeps its descriptor,
+goes on writing to the rotated file (`.log.0`) after a rotation, and is not
+bounded by it.
 
 ## Security
 

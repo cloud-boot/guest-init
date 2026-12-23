@@ -70,6 +70,10 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
 		return nil, err
 	}
+	// A directory this call just made is 0700 and ours; an existing one is judged.
+	if err := vetLogDir(r.LogDir); err != nil {
+		return nil, err
+	}
 	return openLog(path.Join(r.LogDir, path.Base(name)+".log"))
 }
 
@@ -83,9 +87,11 @@ const maxLogSize = 4 << 20
 // link and anything that is not a regular file, and forces the mode of a file
 // that already existed (which may be looser, or owned by a previous setup).
 func openLog(p string) (*os.File, error) {
-	// A first look, for a clear error and for the rotation. It is not what the
-	// refusal rests on: the open below does not follow a link (unix) and the
-	// descriptor is judged after the open, so a swap in between cannot help.
+	// A first look, for a clear error and for the rotation. On unix the refusal
+	// does not rest on it: the open below does not follow a link and the
+	// descriptor is judged after the open, so a swap in between cannot help. On
+	// Windows it does: there is no O_NOFOLLOW, a link swapped in between this
+	// look and the open is followed, and the handle then describes its target.
 	if fi, err := os.Lstat(p); err == nil {
 		if !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
@@ -124,7 +130,24 @@ func vetLog(f *os.File, p string) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
 	}
+	if err := vetPlatform(f, fi, p); err != nil {
+		return err
+	}
 	return f.Chmod(0o600)
+}
+
+// vetLogDir refuses a log directory that is a link or not a directory, and on
+// unix one that is not owned by the effective user or is writable by others. It
+// does not repair someone else's directory.
+func vetLogDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("log directory %s is not a directory (%s): refused", dir, fi.Mode().Type())
+	}
+	return vetDirOwner(fi, dir)
 }
 
 // Run implements Runner.

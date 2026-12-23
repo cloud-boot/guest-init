@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -221,5 +223,52 @@ func TestVetLogStatError(t *testing.T) {
 	// Windows reports a closed handle as "The handle is invalid" instead.
 	if err == nil || (runtime.GOOS != "windows" && !errors.Is(err, os.ErrClosed)) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A log directory that is a symbolic link, or not a directory, is refused
+// before anything is opened in it.
+func TestVetLogDirRefusesLinkAndFile(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	symlinkOrSkip(t, real, link)
+	if err := vetLogDir(link); err == nil {
+		t.Fatal("symbolic link accepted as the log directory")
+	}
+	file := filepath.Join(base, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := vetLogDir(file); err == nil || !strings.Contains(err.Error(), "not a directory") {
+		t.Fatalf("file accepted: %v", err)
+	}
+	if err := vetLogDir(filepath.Join(base, "absent")); err == nil {
+		t.Fatal("absent directory accepted")
+	}
+	if err := vetLogDir(real); err != nil {
+		t.Fatalf("a good directory refused: %v", err)
+	}
+}
+
+// Run refuses a linked log directory and runs nothing.
+func TestExecRunnerRefusesLinkedLogDir(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	symlinkOrSkip(t, real, link)
+	marker := filepath.Join(base, "ran")
+	err := ExecRunner{Out: io.Discard, LogDir: link}.Run(context.Background(), os.Args[0], "-test.run=NONE", marker)
+	if err == nil {
+		t.Fatal("ran with a linked log directory")
+	}
+	if ents, _ := os.ReadDir(real); len(ents) != 0 {
+		t.Fatalf("something was written through the link: %v", ents)
 	}
 }
