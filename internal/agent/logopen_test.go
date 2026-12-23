@@ -151,7 +151,7 @@ func TestVetLogJudgesDescriptor(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if err := vetLog(f, "x"); err == nil {
+	if err := noCrash(t, func() error { return vetLog(f, "x") }); err == nil {
 		t.Fatal("closed descriptor accepted")
 	}
 }
@@ -246,7 +246,7 @@ func TestVetLogDirRefusesLinkAndFile(t *testing.T) {
 	if err := vetLogDir(file); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("file accepted: %v", err)
 	}
-	if err := vetLogDir(filepath.Join(base, "absent")); err == nil {
+	if err := noCrash(t, func() error { return vetLogDir(filepath.Join(base, "absent")) }); err == nil {
 		t.Fatal("absent directory accepted")
 	}
 	if err := vetLogDir(real); err != nil {
