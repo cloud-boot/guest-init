@@ -279,8 +279,8 @@ func TestExecRunnerRefusesLinkedLogDir(t *testing.T) {
 func noCrash(t *testing.T, f func() error) (err error) {
 	t.Helper()
 	defer func() {
-		if r := recover(); r != nil {
-			t.Fatalf("the refusal did not hold, the code ran on with nothing to read: %v", r)
+		if recover() != nil {
+			t.Fatal("the refusal did not hold: the code ran on with nothing to read")
 		}
 	}()
 	return f()
