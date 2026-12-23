@@ -186,6 +186,13 @@ when it exits. So guest-init never waits for a daemon the program started in
 the background, and that daemon is never killed by a broken pipe: what it
 prints later goes on landing in the log file.
 
+The log file is opened without following a symbolic link (`O_NOFOLLOW`; on
+Windows a link or reparse point is refused by a prior check), anything that is
+not a regular file is refused, and the mode of a file that already exists is
+forced to 0600. When a log is larger than 4 MiB at the start of a run it is
+renamed to `<program>.log.0`, replacing the previous one, and a fresh file is
+opened: a program's logs stay near 8 MiB plus what one run writes.
+
 ## Security
 
 - Every fetch and file read has a size cap; redirects are refused.

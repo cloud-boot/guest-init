@@ -70,7 +70,51 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(path.Join(r.LogDir, path.Base(name)+".log"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	return openLog(path.Join(r.LogDir, path.Base(name)+".log"))
+}
+
+// maxLogSize is the size above which a program's log is rotated: the file is
+// renamed to <program>.log.0, replacing the previous one, before the next run
+// opens a fresh file. So a program's logs take at most about twice this, plus
+// what a single run writes.
+const maxLogSize = 4 << 20
+
+// openLog opens p for append, creating it with mode 0600. It refuses a symbolic
+// link and anything that is not a regular file, and forces the mode of a file
+// that already existed (which may be looser, or owned by a previous setup).
+func openLog(p string) (*os.File, error) {
+	// A first look, for a clear error and for the rotation. It is not what the
+	// refusal rests on: the open below does not follow a link (unix) and the
+	// descriptor is judged after the open, so a swap in between cannot help.
+	if fi, err := os.Lstat(p); err == nil {
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
+		}
+		if fi.Size() > maxLogSize {
+			if err := os.Rename(p, p+".0"); err != nil {
+				return nil, fmt.Errorf("rotate %s: %w", p, err)
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_APPEND|os.O_CREATE|noFollow, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open %s (a symbolic link is refused): %w", p, err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
+	}
+	// By descriptor, never by name: a name can be swapped for a link meanwhile.
+	if err == nil {
+		err = f.Chmod(0o600)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // Run implements Runner.
