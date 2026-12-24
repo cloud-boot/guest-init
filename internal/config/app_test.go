@@ -135,6 +135,19 @@ func TestAppRefusals(t *testing.T) {
 	}
 }
 
+// The bound on args and env is on their sum, at MaxArgBytes exactly.
+func TestArgBytesBound(t *testing.T) {
+	a := App{Name: "a", Image: "reg.example/a@" + appDigest, Runtime: RuntimeWasm,
+		Args: []string{strings.Repeat("x", MaxArgBytes-3)}, Env: map[string]string{"K": "vv"}}
+	if err := validApp(&a); err != nil {
+		t.Fatalf("at the bound: %v", err)
+	}
+	a.Env["K"] = "vvv"
+	if err := validApp(&a); err == nil || !strings.Contains(err.Error(), "args and env: more than") {
+		t.Fatalf("above the bound: %v", err)
+	}
+}
+
 func TestLoopback(t *testing.T) {
 	for host, want := range map[string]bool{
 		"localhost": true, "localhost:1": true, "127.0.0.1": true, "127.9.9.9:80": true, "[::1]": true, "[::1]:5000": true,
