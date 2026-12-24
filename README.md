@@ -229,6 +229,12 @@ app "hello" {
 - The artifact is an OCI image manifest (or an index, whose wasm
   platform entry is taken) with exactly one
   layer of media type `application/wasm`, at most 256 MiB.
+- `cache_dir` must be empty (`lost+found` apart) when first used: it is then
+  marked with a `guest-init-cache` file. A directory with content and no such
+  file is refused and nothing in it is touched.
+- `--exec-timeout` covers compiling the module too. It stops between two
+  functions of the module: reading and validating it, and compiling one huge
+  function, are not interrupted, and a module may be 256 MiB.
 - `runtime` accepts `wasm` only; `native` and `vmm` are refused as not
   implemented. The module is a WASI preview 1 command, run by
   [wazero](https://wazero.io) with `args` (after the app name as `argv[0]`),
@@ -239,12 +245,17 @@ app "hello" {
   return. A failing app does not stop the next one, and marks the `config` step
   failed.
 - Lookup order for every blob: the cache, then each of `mirrors`, then the
-  registry. So a second run needs no network.
+  registry. So a second run needs no network. A mirror gets at most 2 minutes,
+  and at most its share of the time left, so that the registry is still asked;
+  the registry gets all that remains.
+- A redirect from `https` to plain `http` is refused.
 - The cache is **not trusted** (it may be shared or filled beforehand): a blob
   is used only if its sha256 matches, and a damaged one is fetched again. It is
   opened as an `os.Root`. Above `cache_max_bytes` the least recently used blobs
-  are removed, never those of the current or the previous configuration; the
-  quota can be exceeded by one blob.
+  are removed, never those of the current configuration, and those of the
+  previous one only when the current one does not fit beside them. Which blobs
+  an image needs is read from its verified manifest, not taken from the cache.
+  The quota can be exceeded by one blob.
 - Credentials come only from `credentials_file`, a Docker-style
   `{"auths": {"host": {"auth": "..."}}}` file, owned by the agent's user, not
   accessible to group or others, and not a symbolic link (on Windows these

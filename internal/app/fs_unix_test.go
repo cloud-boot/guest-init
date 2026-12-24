@@ -50,7 +50,7 @@ func TestVetDir(t *testing.T) {
 }
 
 func TestCacheSubdirectoryWritableByOthersRefused(t *testing.T) {
-	dir := t.TempDir()
+	dir := seeded(t)
 	tmp := filepath.Join(dir, "tmp")
 	if err := os.Mkdir(tmp, 0o700); err != nil {
 		t.Fatal(err)

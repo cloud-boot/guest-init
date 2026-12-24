@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-wasmcontainers/engine/image"
 	"github.com/tetratelabs/wazero"
@@ -93,6 +94,17 @@ func (r faultRoot) WriteFile(n string, b []byte, m fs.FileMode) error {
 	return keep(r.dirFS.WriteFile(n, b, m), r.f.err("write", n))
 }
 
+// Chtimes marks the use of a blob: "then op name" makes "op name" fail from then
+// on.
+func (r faultRoot) Chtimes(n string, atime, mtime time.Time) error {
+	for _, op := range []string{"open", "read"} {
+		if r.f["then "+op+" "+n] {
+			r.f[op+" "+n] = true
+		}
+	}
+	return r.dirFS.Chtimes(n, atime, mtime)
+}
+
 type faultDir struct {
 	fs.FS
 	f faults
@@ -146,6 +158,7 @@ func TestOpenCacheReportsEveryFailure(t *testing.T) {
 		"mkdir " + blobDir, "mkdir " + tmpDir,
 		"lstat " + blobDir, "lstat " + tmpDir,
 		"readdir " + tmpDir, "readdir " + blobDir,
+		"lstat " + markerFile, "readdir .", "write " + markerFile,
 	} {
 		t.Run(op, func(t *testing.T) {
 			faulty(t)[op] = true
@@ -348,23 +361,12 @@ func TestPullReportsEveryFailure(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
-	t.Run("pin", func(t *testing.T) {
-		faulty(t)["write "+tmpDir+"/"+pinsFile] = true
-		if _, err := Pull(context.Background(), open(t, t.TempDir(), mib), art.app); !errors.Is(err, errInjected) {
-			t.Fatalf("got %v", err)
-		}
-	})
-	// The layer fails only once the image is pinned, that is when it is read
-	// to be run.
+	// The layer fails only once it is stored and verified, that is when it is
+	// read to be run.
 	for _, op := range []string{"open", "read"} {
 		t.Run("layer "+op, func(t *testing.T) {
-			f := faulty(t)
-			c := open(t, t.TempDir(), mib)
-			set(t, &marshalPins, func(v any) ([]byte, error) {
-				f[op+" "+blobDir+"/"+art.layer.Encoded()] = true
-				return json.Marshal(v)
-			})
-			if _, err := Pull(context.Background(), c, art.app); !errors.Is(err, errInjected) {
+			faulty(t)["then "+op+" "+blobDir+"/"+art.layer.Encoded()] = true
+			if _, err := Pull(context.Background(), open(t, t.TempDir(), mib), art.app); !errors.Is(err, errInjected) {
 				t.Fatalf("got %v", err)
 			}
 		})

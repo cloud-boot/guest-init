@@ -41,11 +41,24 @@ func loadCredentials(p string) (map[string]string, error) {
 	for host, a := range doc.Auths {
 		raw, err := base64.StdEncoding.DecodeString(a.Auth)
 		if err != nil || !strings.Contains(string(raw), ":") {
-			return nil, fmt.Errorf("credentials_file: the auth of %q is not base64(user:password)", host)
+			return nil, errors.New("credentials_file: an auth is not base64(user:password)")
 		}
 		out[host] = a.Auth
 	}
 	return out, nil
+}
+
+// noDowngrade refuses to follow a redirect from https to anything else. It sits
+// on the transport because image.RegistryOptions sets the CheckRedirect of the
+// client it is given.
+type noDowngrade struct{ base http.RoundTripper }
+
+func (t noDowngrade) RoundTrip(req *http.Request) (*http.Response, error) {
+	// Response is set on the request that follows a redirect only.
+	if from := req.Response; from != nil && from.Request.URL.Scheme == "https" && req.URL.Scheme != "https" {
+		return nil, errors.New("redirect from https to plain http: refused")
+	}
+	return t.base.RoundTrip(req)
 }
 
 // basicAuth adds the credentials of a request's own host, over https (or to

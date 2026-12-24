@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-wasmcontainers/engine/image"
 	"github.com/tetratelabs/wazero"
+	"github.com/tetratelabs/wazero/experimental"
 	"github.com/tetratelabs/wazero/sys"
 
 	"github.com/cloud-boot/guest-init/internal/config"
@@ -23,7 +24,27 @@ const (
 	maxMemoryPages = 4096
 	// maxOutput bounds what one run writes to its log; the rest is dropped.
 	maxOutput = 16 << 20
+	// compileWorkers is how many goroutines compile a module. With fewer than
+	// two, wazero does not look at the context while it compiles.
+	compileWorkers = 2
 )
+
+// mirrorTimeout is the most one mirror is given to deliver an image.
+var mirrorTimeout = 2 * time.Minute
+
+// sourceContext bounds one of the left sources not yet tried: a mirror gets
+// mirrorTimeout, and no more than its share of the time that remains. The last
+// source, the registry, gets all that remains.
+func sourceContext(ctx context.Context, left int) (context.Context, context.CancelFunc) {
+	if left == 1 {
+		return context.WithCancel(ctx)
+	}
+	d := mirrorTimeout
+	if end, ok := ctx.Deadline(); ok {
+		d = min(d, time.Until(end)/time.Duration(left))
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 // Manager pulls and runs the apps of a document, one after the other.
 type Manager struct {
@@ -117,7 +138,7 @@ func Pull(ctx context.Context, cache *Cache, a config.App) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport
+	var transport http.RoundTripper = noDowngrade{http.DefaultTransport}
 	if a.CredentialsFile != "" {
 		auths, err := loadCredentials(a.CredentialsFile)
 		if err != nil {
@@ -136,13 +157,17 @@ func Pull(ctx context.Context, cache *Cache, a config.App) ([]byte, error) {
 	var res *image.PullResult
 	var errs []error
 	// The last source is the registry itself (an empty mirror).
-	for _, mirror := range append(append([]string(nil), a.Mirrors...), "") {
+	sources := append(append([]string(nil), a.Mirrors...), "")
+	for i, mirror := range sources {
 		opt := image.RegistryOptions{Client: &http.Client{Transport: transport}, UserAgent: "guest-init"}
 		if mirror != "" {
 			opt.Mirrors = map[string]string{ref.Domain: mirror}
 		}
 		src := cacheFirst{image.NewRegistrySource(ref, opt, lim), cache, ref.Digest, lim.MaxManifestBytes}
-		if res, err = image.Pull(ctx, store, src, lim, nil); err == nil {
+		sctx, cancel := sourceContext(ctx, len(sources)-i)
+		res, err = image.Pull(sctx, store, src, lim, nil)
+		cancel()
+		if err == nil {
 			break
 		}
 		errs = append(errs, err)
@@ -158,11 +183,6 @@ func Pull(ctx context.Context, cache *Cache, a config.App) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a wasm artifact (want exactly one %s layer)", ref.Digest, image.MediaTypeWasmLayer)
 	}
 	layer := man.Layers[0].Digest
-	closure := []string{res.Image.ManifestDigest.Encoded(), res.Image.ConfigDigest.Encoded(), layer.Encoded()}
-	sort.Strings(closure)
-	if err := cache.Pin(ref.Digest.Encoded(), closure); err != nil {
-		return nil, err
-	}
 	rc, err := cache.OpenBlob(layer.Encoded())
 	if err != nil {
 		return nil, err
@@ -185,7 +205,10 @@ func Pull(ctx context.Context, cache *Cache, a config.App) ([]byte, error) {
 // Compiled code stays in memory. wazero checks a persistent compilation cache
 // with CRC32-C only, so whoever writes it injects native code into this
 // process: it must never live on the cache volume.
+//
+// The context bounds the compilation too, between two functions of the module.
 func Run(ctx context.Context, a config.App, wasm []byte, out io.Writer) (err error) {
+	ctx = experimental.WithCompilationWorkers(ctx, compileWorkers)
 	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().
 		WithMemoryLimitPages(maxMemoryPages).
 		WithCloseOnContextDone(true))

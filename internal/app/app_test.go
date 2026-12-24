@@ -228,14 +228,29 @@ func TestQuotaEvictionKeepsCurrentAndPrevious(t *testing.T) {
 	if err := boot(t, dir, c); err != nil {
 		t.Fatal(err)
 	}
-	// b and c are pinned; a third image beside c and its predecessor fits
-	// only once b stops being the previous one.
-	d := r.push(blob('d', 700<<10), image.MediaTypeWasmLayer)
-	if err := boot(t, dir, d); !errors.Is(err, ErrQuota) {
-		t.Fatalf("got %v, want ErrQuota", err)
+	// b is still the previous one: what no image needs goes before it, though
+	// it was used later.
+	for _, junk := range []byte{'x', 'y'} {
+		kache := open(t, dir, mib)
+		if err := kache.Configure([]string{c.manifest.Encoded()}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := put(kache, string(blob(junk, 150<<10))); err != nil {
+			t.Fatal(err)
+		}
+		kache.Close()
 	}
-	if !has(c) {
-		t.Fatal("the previous image was evicted")
+	if !has(b) || !has(c) {
+		t.Fatalf("b=%v c=%v, want the previous and current images", has(b), has(c))
+	}
+	// An image that does not fit beside the previous one displaces it: what is
+	// configured is never kept out.
+	d := r.push(blob('d', 700<<10), image.MediaTypeWasmLayer)
+	if err := boot(t, dir, d); err != nil {
+		t.Fatal(err)
+	}
+	if has(b) || has(c) || !has(d) {
+		t.Fatalf("b=%v c=%v d=%v, want the configured image alone", has(b), has(c), has(d))
 	}
 }
 
@@ -345,7 +360,7 @@ func TestCacheDirRefused(t *testing.T) {
 	if _, err := OpenCache(open, mib, t.Logf); err == nil {
 		t.Error("a world-writable cache accepted")
 	}
-	inner := t.TempDir()
+	inner := seeded(t)
 	if err := os.Symlink(t.TempDir(), filepath.Join(inner, "tmp")); err != nil {
 		t.Fatal(err)
 	}
