@@ -8,11 +8,12 @@ import (
 	"syscall"
 )
 
-// noFollow are the extra flags of the log open: O_NOFOLLOW makes it fail
-// (ELOOP) when the last element is a symbolic link; O_NONBLOCK and O_NOCTTY
-// keep a device swapped in during a race from being waited on or made the
-// controlling terminal (neither matters for a regular file).
-const noFollow = syscall.O_NOFOLLOW | syscall.O_NONBLOCK | syscall.O_NOCTTY
+// openExtra are the extra flags of the log open: O_NONBLOCK and O_NOCTTY keep a
+// device or FIFO swapped in during a race from being waited on or made the
+// controlling terminal (neither matters for a regular file). O_NOFOLLOW would
+// say nothing: os.Root sets it itself and then follows a link that stays inside
+// the directory, which vetName refuses.
+const openExtra = syscall.O_NONBLOCK | syscall.O_NOCTTY
 
 // vetPlatform runs the checks of the descriptor f (described by fi, from
 // f.Stat) that only a unix file system has. It runs BEFORE any change of mode:

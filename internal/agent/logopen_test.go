@@ -1,9 +1,7 @@
 package agent
 
 import (
-	"context"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -29,7 +27,7 @@ func TestOpenLogRefusesSymlink(t *testing.T) {
 	for name, target := range map[string]string{"live": victim, "dangling": filepath.Join(dir, "absent")} {
 		link := filepath.Join(dir, name+".log")
 		symlinkOrSkip(t, target, link)
-		f, err := openLog(link)
+		f, err := openLogAt(link)
 		if err == nil {
 			f.Close()
 			t.Fatalf("%s: symbolic link was opened", name)
@@ -49,7 +47,7 @@ func TestOpenLogRefusesDirectory(t *testing.T) {
 	if err := os.Mkdir(d, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openLog(d)
+	f, err := openLogAt(d)
 	if err == nil {
 		f.Close()
 		t.Fatal("a directory was opened as a log")
@@ -63,7 +61,7 @@ func TestOpenLogRefusesDirectory(t *testing.T) {
 func TestOpenLogCreatesAndAppends(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "p.log")
 	for _, s := range []string{"one\n", "two\n"} {
-		f, err := openLog(p)
+		f, err := openLogAt(p)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -85,7 +83,7 @@ func TestOpenLogRotates(t *testing.T) {
 	if err := os.WriteFile(p, make([]byte, maxLogSize), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openLog(p)
+	f, err := openLogAt(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +98,7 @@ func TestOpenLogRotates(t *testing.T) {
 	if err := os.WriteFile(p+".0", []byte("old"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err = openLog(p)
+	f, err = openLogAt(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +123,7 @@ func TestOpenLogForcesMode(t *testing.T) {
 	if err := os.Chmod(p, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openLog(p)
+	f, err := openLogAt(p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +166,7 @@ func TestOpenLogRotateFails(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(p+".0", "d"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openLog(p)
+	f, err := openLogAt(p)
 	if err == nil {
 		f.Close()
 		t.Fatal("rotation failure ignored")
@@ -188,12 +186,17 @@ func TestOpenLogErrorsNameTheStep(t *testing.T) {
 	}
 	// "f" is a file: looking inside it fails with something other than "absent".
 	// (Windows reports that as "absent" too, so only the open can fail there.)
-	_, err := openLog(filepath.Join(file, "x.log"))
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	_, err = openLog(root, "f/x.log")
 	if err == nil || (runtime.GOOS != "windows" && strings.Contains(err.Error(), "a symbolic link is refused")) {
 		t.Fatalf("lstat failure: %v", err)
 	}
 	// Absent directory: Lstat says "absent", the open fails.
-	_, err = openLog(filepath.Join(dir, "no", "x.log"))
+	_, err = openLog(root, "no/x.log")
 	if err == nil || !strings.Contains(err.Error(), "open ") {
 		t.Fatalf("open failure: %v", err)
 	}
@@ -206,7 +209,7 @@ func TestOpenLogRefusesAfterOpen(t *testing.T) {
 	old := vetFile
 	vetFile = func(*os.File, string) error { return want }
 	defer func() { vetFile = old }()
-	f, err := openLog(filepath.Join(t.TempDir(), "p.log"))
+	f, err := openLogAt(filepath.Join(t.TempDir(), "p.log"))
 	if f != nil || !errors.Is(err, want) {
 		t.Fatalf("got %v, %v", f, err)
 	}
@@ -236,20 +239,20 @@ func TestVetLogDirRefusesLinkAndFile(t *testing.T) {
 	}
 	link := filepath.Join(base, "link")
 	symlinkOrSkip(t, real, link)
-	if err := vetLogDir(link); err == nil {
+	if err := vetDir(link); err == nil {
 		t.Fatal("symbolic link accepted as the log directory")
 	}
 	file := filepath.Join(base, "file")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := vetLogDir(file); err == nil || !strings.Contains(err.Error(), "not a directory") {
+	if err := vetDir(file); err == nil || !strings.Contains(err.Error(), "not a directory") {
 		t.Fatalf("file accepted: %v", err)
 	}
-	if err := noCrash(t, func() error { return vetLogDir(filepath.Join(base, "absent")) }); err == nil {
+	if err := noCrash(t, func() error { return vetDir(filepath.Join(base, "absent")) }); err == nil {
 		t.Fatal("absent directory accepted")
 	}
-	if err := vetLogDir(real); err != nil {
+	if err := vetDir(real); err != nil {
 		t.Fatalf("a good directory refused: %v", err)
 	}
 }
@@ -263,10 +266,19 @@ func TestExecRunnerRefusesLinkedLogDir(t *testing.T) {
 	}
 	link := filepath.Join(base, "link")
 	symlinkOrSkip(t, real, link)
-	marker := filepath.Join(base, "ran")
-	err := ExecRunner{Out: io.Discard, LogDir: link}.Run(context.Background(), os.Args[0], "-test.run=NONE", marker)
+	// The control: with the directory itself the helper runs and says so.
+	if ran, err := runTouch(t, real); err != nil || !ran {
+		t.Fatalf("control: ran=%v, %v", ran, err)
+	}
+	if err := os.Remove(filepath.Join(real, filepath.Base(os.Args[0])+".log")); err != nil {
+		t.Fatal(err)
+	}
+	ran, err := runTouch(t, link)
 	if err == nil {
 		t.Fatal("ran with a linked log directory")
+	}
+	if ran {
+		t.Fatal("the program ran although the log directory was refused")
 	}
 	if ents, _ := os.ReadDir(real); len(ents) != 0 {
 		t.Fatalf("something was written through the link: %v", ents)
@@ -288,7 +300,7 @@ func noCrash(t *testing.T, f func() error) (err error) {
 
 // A log directory that cannot be read is an error, not a directory to use.
 func TestVetLogDirMissing(t *testing.T) {
-	err := noCrash(t, func() error { return vetLogDir(filepath.Join(t.TempDir(), "absent")) })
+	err := noCrash(t, func() error { return vetDir(filepath.Join(t.TempDir(), "absent")) })
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("got %v, want a not-exist error", err)
 	}
