@@ -2,9 +2,21 @@
 
 # cloud-boot/guest-init
 
-A first-boot agent for cloud guests: cloud-init in pure Go. One static binary
-(`CGO_ENABLED=0`), no Python, no shell interpolation. OpenBSD on OpenStack
-comes first; Linux and FreeBSD follow.
+An OS-agnostic first-boot agent for cloud guests, written in pure Go to replace
+cloud-init on OpenBSD, Windows, Alpine Linux and Ubuntu alike. One static binary
+(`CGO_ENABLED=0`), no Python, no shell interpolation.
+
+That is the goal; support is not equal yet. Today, on OpenStack:
+
+| System       | Status    | What the code does today |
+|--------------|-----------|--------------------------|
+| OpenBSD      | supported | all the steps below, an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
+| Ubuntu       | partial   | hostname, host keys, `authorized_keys`, user data; **no `sshd` restart** (the step fails at every boot and `sshd` is not told about the new keys), no systemd unit, default user `root`; unit tests run on `ubuntu-latest`, no boot test |
+| Alpine Linux | partial   | the same Linux code as Ubuntu; **no `sshd` restart**, no OpenRC script, no CI lane on Alpine, not tested |
+| Windows      | targeted  | builds, unit tests run on `windows-latest`; hostname, `authorized_keys` and `sshd` restart are not implemented (see [Platforms](#platforms)) |
+
+Network configuration beyond the system's own DHCP, user creation and package
+installation are not implemented on any system.
 
 ```
 guest-init run [flags]     read the datasource, apply it once per instance
@@ -20,8 +32,8 @@ guest-init version
    `/var/lib/guest-init`):
    - sets the hostname (OpenBSD: `/etc/myname` and the live hostname);
    - installs `public_keys` in the login user's `authorized_keys`;
-   - regenerates the SSH host keys, restarts `sshd`, and prints the public
-     keys to the console (see below);
+   - regenerates the SSH host keys, restarts `sshd` (OpenBSD only), and prints
+     the public keys to the console (see below);
    - runs a `#!` user-data script;
    - or applies a `#guest-init` HCL2 document (`#cloud-config` is refused).
 
@@ -246,9 +258,10 @@ bounded by it.
   binary, hidden `config-eval` subcommand: the document on stdin, the evaluated
   result as JSON on stdout) under RLIMIT_CPU (5 s, hard limit 6 s),
   RLIMIT_DATA (512 MiB; darwin does not enforce it), a 256 MiB soft memory
-  limit, an empty environment (on FreeBSD and Windows, where the agent only
-  builds for development, the child runs without the two rlimits: the soft
-  memory limit and the wall timeout are its only bounds) and a wall timeout of 8 s, after which it is
+  limit, an empty environment (on FreeBSD, where the agent only builds for
+  development, and on Windows, a targeted system where it is not yet usable,
+  the child runs without the two rlimits: the soft memory limit and the wall
+  timeout are its only bounds) and a wall timeout of 8 s, after which it is
   killed by PID. The parent reads at most 48 MiB from it and validates the
   result again as it validated the document. A child that crashes, hangs, is
   killed or writes garbage is an ordinary refusal. A document that fails to
@@ -313,12 +326,14 @@ instance generates its own keys and runs once.
 
 ## Platforms
 
-OpenBSD is the target. Linux and macOS build and are tested in CI. Windows
-builds (`GOOS=windows`) and its unit tests run on `windows-latest`, but no
-Windows feature exists yet. What happens today on Windows:
+See the support table at the top. Linux and macOS build and are tested in CI
+(macOS is a development platform, not a guest target). Windows builds
+(`GOOS=windows`) and its unit tests run on `windows-latest`, but no Windows
+feature exists yet. What happens today on Windows:
 
-- The portable steps run: datasources, the hostname file, host-key handling
-  through `ssh-keygen` if it is on `PATH`, and `authorized_keys` writes.
+- The portable steps run: datasources (no config-drive device is probed by
+  default), the hostname file, and host-key handling through `ssh-keygen` if it
+  is on `PATH`.
 - Only the live-mode hostname syscall (`SetHostname`) and the sshd restart
   (`RestartSSHD`) return `platform: not supported on this OS`.
 - `confine.Chown` returns an error wrapping the same `ErrUnsupported`.
@@ -332,8 +347,8 @@ Service and raw-device support are later steps.
 ## Roadmap
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
-datasources, `vendor_data`, a Linux implementation (the Linux files compile
-but are stubs), user creation.
+datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
+files), the Windows implementation, user creation.
 
 ## Development
 
