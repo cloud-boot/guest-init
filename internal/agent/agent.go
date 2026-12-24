@@ -208,10 +208,18 @@ func vetLogDir(root *os.Root, dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("log directory %s is not a directory (%s): refused", dir, fi.Mode().Type())
 	}
-	if !os.SameFile(fi, held) {
-		return fmt.Errorf("log directory %s was replaced while being opened: refused", dir)
+	if err := vetSameDir(fi, held, dir); err != nil {
+		return err
 	}
 	return vetDirOwner(held, dir)
+}
+
+// vetSameDir refuses when the directory named dir is not the one held open.
+func vetSameDir(named, held os.FileInfo, dir string) error {
+	if !os.SameFile(named, held) {
+		return fmt.Errorf("log directory %s was replaced while being opened: refused", dir)
+	}
+	return nil
 }
 
 // Run implements Runner.
