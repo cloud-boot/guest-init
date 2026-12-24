@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,7 +78,7 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 	}
 	// The file stays open without the Root.
 	defer root.Close()
-	return openLog(root, path.Base(name)+".log")
+	return openLog(root, filepath.Base(name)+".log")
 }
 
 // maxLogSize is the size above which a program's log is rotated: the file is
@@ -226,7 +227,7 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error 
 	c := exec.CommandContext(ctx, name, args...)
 	c.Stdout, c.Stderr = f, f
 	runErr := c.Run()
-	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
+	pw := NewPrefixWriter(r.Out, "guest-init: ["+filepath.Base(name)+"] ")
 	_, _ = io.Copy(pw, io.NewSectionReader(f, start, maxEcho))
 	pw.Flush()
 	return runErr
