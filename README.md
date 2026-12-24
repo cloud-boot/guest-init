@@ -2,9 +2,21 @@
 
 # cloud-boot/guest-init
 
-A first-boot agent for cloud guests: cloud-init in pure Go. One static binary
-(`CGO_ENABLED=0`), no Python, no shell interpolation. OpenBSD on OpenStack
-comes first; Linux and FreeBSD follow.
+An OS-agnostic first-boot agent for cloud guests, written in pure Go to replace
+cloud-init on OpenBSD, Windows, Alpine Linux and Ubuntu alike. One static binary
+(`CGO_ENABLED=0`), no Python, no shell interpolation.
+
+That is the goal; support is not equal yet. Today, on OpenStack:
+
+| System       | Status    | What the code does today |
+|--------------|-----------|--------------------------|
+| OpenBSD      | supported | all the steps below, an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
+| Ubuntu       | partial   | hostname, host keys, `authorized_keys`, user data; **no `sshd` restart** (the step fails at every boot and `sshd` is not told about the new keys), no systemd unit, default user `root`; unit tests run on `ubuntu-latest`, no boot test |
+| Alpine Linux | partial   | the same Linux code as Ubuntu; **no `sshd` restart**, no OpenRC script, no CI lane on Alpine, not tested |
+| Windows      | targeted  | builds, unit tests run on `windows-latest`; hostname, `authorized_keys` and `sshd` restart are not implemented (see [Platforms](#platforms)) |
+
+Network configuration beyond the system's own DHCP, user creation and package
+installation are not implemented on any system.
 
 ```
 guest-init run [flags]     read the datasource, apply it once per instance
@@ -313,12 +325,14 @@ instance generates its own keys and runs once.
 
 ## Platforms
 
-OpenBSD is the target. Linux and macOS build and are tested in CI. Windows
-builds (`GOOS=windows`) and its unit tests run on `windows-latest`, but no
-Windows feature exists yet. What happens today on Windows:
+See the support table at the top. Linux and macOS build and are tested in CI
+(macOS is a development platform, not a guest target). Windows builds
+(`GOOS=windows`) and its unit tests run on `windows-latest`, but no Windows
+feature exists yet. What happens today on Windows:
 
-- The portable steps run: datasources, the hostname file, host-key handling
-  through `ssh-keygen` if it is on `PATH`, and `authorized_keys` writes.
+- The portable steps run: datasources (no config-drive device is probed by
+  default), the hostname file, and host-key handling through `ssh-keygen` if it
+  is on `PATH`.
 - Only the live-mode hostname syscall (`SetHostname`) and the sshd restart
   (`RestartSSHD`) return `platform: not supported on this OS`.
 - `confine.Chown` returns an error wrapping the same `ErrUnsupported`.
@@ -332,8 +346,8 @@ Service and raw-device support are later steps.
 ## Roadmap
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
-datasources, `vendor_data`, a Linux implementation (the Linux files compile
-but are stubs), user creation.
+datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
+files), the Windows implementation, user creation.
 
 ## Development
 
