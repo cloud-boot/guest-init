@@ -152,6 +152,20 @@ func vetLogDir(dir string) error {
 
 // Run implements Runner.
 func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error {
+	return r.capture(name, func(f *os.File) error {
+		c := exec.CommandContext(ctx, name, args...)
+		c.Stdout, c.Stderr = f, f
+		return c.Run()
+	})
+}
+
+// Capture runs fn with the log of name as its output and echoes on Out what fn
+// wrote, as Run does for a program.
+func (r ExecRunner) Capture(name string, fn func(io.Writer) error) error {
+	return r.capture(name, func(f *os.File) error { return fn(f) })
+}
+
+func (r ExecRunner) capture(name string, fn func(*os.File) error) error {
 	f, err := r.logFile(name)
 	if err != nil {
 		return fmt.Errorf("log file: %w", err)
@@ -160,9 +174,7 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error 
 	// Where this run starts in the file. If the position cannot be read the
 	// whole file is echoed, which is noisy and nothing worse.
 	start, _ := f.Seek(0, io.SeekEnd)
-	c := exec.CommandContext(ctx, name, args...)
-	c.Stdout, c.Stderr = f, f
-	runErr := c.Run()
+	runErr := fn(f)
 	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
 	_, _ = io.Copy(pw, io.NewSectionReader(f, start, maxEcho))
 	pw.Flush()
@@ -235,6 +247,7 @@ type Agent struct {
 	Console  io.Writer // fingerprints and the host key block
 	Live     bool      // Root is the running system: set hostname, restart sshd
 	Timeout  time.Duration
+	Apps     AppRunner // runs the app blocks; nil: they are not executed
 
 	// betweenChecks is a test seam, called in installKeys after the directories
 	// are created and before the second symlink check: the window a racing
@@ -798,7 +811,23 @@ func (a *Agent) applyConfig(ctx context.Context, cc *config.Config) error {
 			return fmt.Errorf("run[%d]: %w", i, err)
 		}
 	}
-	return nil
+	// Apps come last: files and commands may prepare what they need (the
+	// credentials file, the network).
+	if len(cc.Apps) == 0 {
+		return nil
+	}
+	if a.Apps == nil {
+		for _, ap := range cc.Apps {
+			a.logf("app %s: (not executed, --root is not /) %s", ap.Name, ap.Image)
+		}
+		return nil
+	}
+	return a.Apps.RunApps(ctx, cc)
+}
+
+// AppRunner pulls and runs the app blocks of a document.
+type AppRunner interface {
+	RunApps(ctx context.Context, c *config.Config) error
 }
 
 func (a *Agent) runScript(ctx context.Context, id string, script []byte) error {

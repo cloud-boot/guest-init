@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloud-boot/guest-init/internal/agent"
+	"github.com/cloud-boot/guest-init/internal/app"
 	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
@@ -175,13 +176,21 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 		}
 	}()
 
-	var runner agent.Runner = agent.ExecRunner{Out: out, LogDir: "/var/log/guest-init"}
-	if !live {
+	programs := agent.ExecRunner{Out: out, LogDir: "/var/log/guest-init"}
+	var runner agent.Runner = programs
+	var apps agent.AppRunner
+	if live {
+		apps = &app.Manager{
+			Logf:    func(f string, a ...any) { fmt.Fprintf(out, "guest-init: "+f+"\n", a...) },
+			Output:  func(name string, fn func(io.Writer) error) error { return programs.Capture("app-"+name, fn) },
+			Timeout: o.scriptTimeout,
+		}
+	} else {
 		runner = dryRunner{out}
 	}
 	a := &agent.Agent{
 		Root: r, Platform: p, StateDir: o.stateDir, User: o.user,
-		Runner: runner, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
+		Runner: runner, Apps: apps, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
 	}
 	return a.Apply(ctx, data)
 }
