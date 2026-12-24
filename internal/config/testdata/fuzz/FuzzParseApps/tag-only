@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\napp \"a\" {\n image = \"reg.example/a:v1\"\n runtime = \"native\"\n}\n")

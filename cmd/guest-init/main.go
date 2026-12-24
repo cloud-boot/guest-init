@@ -85,7 +85,9 @@ func runCmd() *cobra.Command {
 		Long: `Fetches instance data from the config drive and/or the metadata service,
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
-script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
+script or a #guest-init HCL2 document (hostname, user, file, run and, as an
+experiment, app: a wasm module pulled from an OCI registry by digest and run
+once, within --exec-timeout; see the README).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
 the next boot; a new instance id runs everything again. With --root other than
