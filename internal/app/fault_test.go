@@ -167,6 +167,8 @@ func TestOpenCacheReportsEveryFailure(t *testing.T) {
 		real := openRoot
 		set(t, &openRoot, func(dir string) (dirFS, error) {
 			r, _ := real(dir)
+			// Nothing else closes it, and Windows cannot remove an open directory.
+			t.Cleanup(func() { r.Close() })
 			return r, errInjected
 		})
 		if _, err := OpenCache(t.TempDir(), mib, t.Logf); !errors.Is(err, errInjected) {
