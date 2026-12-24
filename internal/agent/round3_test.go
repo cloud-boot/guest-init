@@ -25,7 +25,7 @@ func needSh(t *testing.T) {
 // SIGPIPE: its later line lands in the log file.
 func TestExecRunnerBackgroundChildSurvivesAndLogs(t *testing.T) {
 	needSh(t)
-	logs := t.TempDir()
+	logs := logDir(t)
 	var out bytes.Buffer
 	start := time.Now()
 	err := ExecRunner{Out: &out, LogDir: logs}.Run(context.Background(), "/bin/sh", "-c",
@@ -67,7 +67,7 @@ func TestExecRunnerExitStatusWithBackground(t *testing.T) {
 	needSh(t)
 	var out bytes.Buffer
 	start := time.Now()
-	err := ExecRunner{Out: &out, LogDir: t.TempDir()}.Run(context.Background(), "/bin/sh", "-c", "sleep 6 & exit 3")
+	err := ExecRunner{Out: &out, LogDir: logDir(t)}.Run(context.Background(), "/bin/sh", "-c", "sleep 6 & exit 3")
 	if err == nil || !strings.Contains(err.Error(), "exit status 3") {
 		t.Fatalf("err = %v, want exit status 3", err)
 	}
@@ -79,7 +79,7 @@ func TestExecRunnerExitStatusWithBackground(t *testing.T) {
 // Only what the run wrote is echoed, not the earlier content of the log.
 func TestExecRunnerEchoesOnlyThisRun(t *testing.T) {
 	needSh(t)
-	logs := t.TempDir()
+	logs := logDir(t)
 	r := ExecRunner{LogDir: logs}
 	var a, b bytes.Buffer
 	r.Out = &a

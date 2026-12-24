@@ -205,7 +205,7 @@ func TestExecRunnerPrefixesChildOutput(t *testing.T) {
 		t.Skip("needs /bin/sh")
 	}
 	var out bytes.Buffer
-	err := ExecRunner{Out: &out, LogDir: t.TempDir()}.Run(context.Background(), "/bin/sh", "-c",
+	err := ExecRunner{Out: &out, LogDir: logDir(t)}.Run(context.Background(), "/bin/sh", "-c",
 		"echo '-----BEGIN SSH HOST KEY KEYS-----'; echo 'ssh-ed25519 FORGED' >&2; printf '%s' '-----END SSH HOST KEY KEYS-----'")
 	if err != nil {
 		t.Fatal(err)

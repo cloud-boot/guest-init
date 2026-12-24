@@ -70,7 +70,84 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 	if err := os.MkdirAll(r.LogDir, 0o700); err != nil {
 		return nil, err
 	}
-	return os.OpenFile(path.Join(r.LogDir, path.Base(name)+".log"), os.O_RDWR|os.O_APPEND|os.O_CREATE, 0o600)
+	// A directory this call just made is 0700 and ours; an existing one is judged.
+	if err := vetLogDir(r.LogDir); err != nil {
+		return nil, err
+	}
+	return openLog(path.Join(r.LogDir, path.Base(name)+".log"))
+}
+
+// maxLogSize is the size above which a program's log is rotated: the file is
+// renamed to <program>.log.0, replacing the previous one, before the next run
+// opens a fresh file. So a program's logs take at most about twice this, plus
+// what a single run writes.
+const maxLogSize = 4 << 20
+
+// openLog opens p for append, creating it with mode 0600. It refuses a symbolic
+// link and anything that is not a regular file, and forces the mode of a file
+// that already existed (which may be looser, or owned by a previous setup).
+func openLog(p string) (*os.File, error) {
+	// A first look, for a clear error and for the rotation. On unix the refusal
+	// does not rest on it: the open below does not follow a link and the
+	// descriptor is judged after the open, so a swap in between cannot help. On
+	// Windows it does: there is no O_NOFOLLOW, a link swapped in between this
+	// look and the open is followed, and the handle then describes its target.
+	if fi, err := os.Lstat(p); err == nil {
+		if !fi.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
+		}
+		if fi.Size() > maxLogSize {
+			if err := os.Rename(p, p+".0"); err != nil {
+				return nil, fmt.Errorf("rotate %s: %w", p, err)
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_RDWR|os.O_APPEND|os.O_CREATE|noFollow, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open %s (a symbolic link is refused): %w", p, err)
+	}
+	if err := vetFile(f, p); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// vetFile is vetLog; a variable so a test can make the check fail after an
+// open that succeeded, which a real file system only does in a race.
+var vetFile = vetLog
+
+// vetLog judges the open descriptor f, which was opened as p: a regular file,
+// and mode 0600. By descriptor, never by name: a name can be swapped for a link
+// meanwhile.
+func vetLog(f *os.File, p string) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
+	}
+	if err := vetPlatform(f, fi, p); err != nil {
+		return err
+	}
+	return f.Chmod(0o600)
+}
+
+// vetLogDir refuses a log directory that is a link or not a directory, and on
+// unix one that is not owned by the effective user or is writable by others. It
+// does not repair someone else's directory.
+func vetLogDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("log directory %s is not a directory (%s): refused", dir, fi.Mode().Type())
+	}
+	return vetDirOwner(fi, dir)
 }
 
 // Run implements Runner.
