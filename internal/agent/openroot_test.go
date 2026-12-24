@@ -86,15 +86,23 @@ func TestLogDirSwappedAfterVetRedirectsNothing(t *testing.T) {
 }
 
 // A link that was in place while the directory was opened and is still there, or
-// another directory put under the name, is refused.
+// a file or another directory put under the name, is refused.
 func TestLogDirReplacedWhileOpening(t *testing.T) {
-	for name, put := range map[string]func(t *testing.T, other, dir string){
-		"link": func(t *testing.T, other, dir string) { symlinkOrSkip(t, other, dir) },
-		"directory": func(t *testing.T, other, dir string) {
+	for name, tc := range map[string]struct {
+		put  func(t *testing.T, other, dir string)
+		want string
+	}{
+		"link": {func(t *testing.T, other, dir string) { symlinkOrSkip(t, other, dir) }, "not a directory"},
+		"file": {func(t *testing.T, _, dir string) {
+			if err := os.WriteFile(dir, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "not a directory"},
+		"directory": {func(t *testing.T, other, dir string) {
 			if err := os.Rename(other, dir); err != nil {
 				t.Fatal(err)
 			}
-		},
+		}, "replaced"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if runtime.GOOS == "windows" {
@@ -105,9 +113,9 @@ func TestLogDirReplacedWhileOpening(t *testing.T) {
 				if err := os.Rename(dir, dir+".moved"); err != nil {
 					t.Fatal(err)
 				}
-				put(t, other, dir)
+				tc.put(t, other, dir)
 			})
-			if err := vetDir(dir); err == nil || !strings.Contains(err.Error(), "replaced") {
+			if err := vetDir(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)
 			}
 		})

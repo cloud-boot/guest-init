@@ -200,12 +200,15 @@ func vetLogDir(root *os.Root, dir string) error {
 		return err
 	}
 	// The open follows a link: the name must be the directory itself.
-	named, err := os.Lstat(dir)
+	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
-	if !os.SameFile(named, held) {
-		return fmt.Errorf("log directory %s is a link, or was replaced while being opened: refused", dir)
+	if !fi.IsDir() {
+		return fmt.Errorf("log directory %s is not a directory (%s): refused", dir, fi.Mode().Type())
+	}
+	if !os.SameFile(fi, held) {
+		return fmt.Errorf("log directory %s was replaced while being opened: refused", dir)
 	}
 	return vetDirOwner(held, dir)
 }
