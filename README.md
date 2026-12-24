@@ -32,8 +32,8 @@ guest-init version
    `/var/lib/guest-init`):
    - sets the hostname (OpenBSD: `/etc/myname` and the live hostname);
    - installs `public_keys` in the login user's `authorized_keys`;
-   - regenerates the SSH host keys, restarts `sshd`, and prints the public
-     keys to the console (see below);
+   - regenerates the SSH host keys, restarts `sshd` (OpenBSD only), and prints
+     the public keys to the console (see below);
    - runs a `#!` user-data script;
    - or applies a `#guest-init` HCL2 document (`#cloud-config` is refused).
 
@@ -258,9 +258,10 @@ bounded by it.
   binary, hidden `config-eval` subcommand: the document on stdin, the evaluated
   result as JSON on stdout) under RLIMIT_CPU (5 s, hard limit 6 s),
   RLIMIT_DATA (512 MiB; darwin does not enforce it), a 256 MiB soft memory
-  limit, an empty environment (on FreeBSD and Windows, where the agent only
-  builds for development, the child runs without the two rlimits: the soft
-  memory limit and the wall timeout are its only bounds) and a wall timeout of 8 s, after which it is
+  limit, an empty environment (on FreeBSD, where the agent only builds for
+  development, and on Windows, a targeted system where it is not yet usable,
+  the child runs without the two rlimits: the soft memory limit and the wall
+  timeout are its only bounds) and a wall timeout of 8 s, after which it is
   killed by PID. The parent reads at most 48 MiB from it and validates the
   result again as it validated the document. A child that crashes, hangs, is
   killed or writes garbage is an ordinary refusal. A document that fails to
