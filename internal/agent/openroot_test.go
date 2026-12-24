@@ -115,7 +115,7 @@ func TestLogDirReplacedWhileOpening(t *testing.T) {
 				}
 				tc.put(t, other, dir)
 			})
-			if err := vetDir(dir); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := noCrash(t, func() error { return vetDir(dir) }); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -140,7 +140,7 @@ func TestLogDirCannotBeExamined(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
-		if err := vetDir(dir); !errors.Is(err, os.ErrNotExist) {
+		if err := noCrash(t, func() error { return vetDir(dir) }); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("got %v", err)
 		}
 	})
