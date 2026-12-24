@@ -12,7 +12,6 @@ import (
 
 	"github.com/go-wasmcontainers/engine/image"
 	"github.com/tetratelabs/wazero"
-	"github.com/tetratelabs/wazero/imports/wasi_snapshot_preview1"
 	"github.com/tetratelabs/wazero/sys"
 
 	"github.com/cloud-boot/guest-init/internal/config"
@@ -130,7 +129,7 @@ func Pull(ctx context.Context, cache *Cache, a config.App) ([]byte, error) {
 	lim.MaxBlobBytes = min(maxModuleBytes, cache.max)
 	lim.MaxImageBytes = lim.MaxBlobBytes + lim.MaxConfigBytes
 	lim.MaxLayers = 1
-	store, err := image.NewStore(cache)
+	store, err := newStore(cache)
 	if err != nil {
 		return nil, err
 	}
@@ -191,7 +190,7 @@ func Run(ctx context.Context, a config.App, wasm []byte, out io.Writer) (err err
 		WithMemoryLimitPages(maxMemoryPages).
 		WithCloseOnContextDone(true))
 	defer r.Close(context.Background())
-	if _, err := wasi_snapshot_preview1.Instantiate(ctx, r); err != nil {
+	if _, err := instantiateWASI(ctx, r); err != nil {
 		return err
 	}
 	mc := wazero.NewModuleConfig().
@@ -207,7 +206,7 @@ func Run(ctx context.Context, a config.App, wasm []byte, out io.Writer) (err err
 	for _, k := range keys {
 		mc = mc.WithEnv(k, a.Env[k])
 	}
-	_, err = r.InstantiateWithConfig(ctx, wasm, mc)
+	_, err = instantiate(r, ctx, wasm, mc)
 	var exit *sys.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 0 {
 		return nil

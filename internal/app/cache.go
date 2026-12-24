@@ -47,7 +47,7 @@ type pins struct {
 // module), and a blob that does not match its name is removed, so that it is
 // fetched again. Nothing executable is ever read from it unverified.
 type Cache struct {
-	root *os.Root
+	root dirFS
 	dir  string
 	max  int64
 	logf func(string, ...any)
@@ -68,14 +68,14 @@ func OpenCache(dir string, max int64, logf func(string, ...any)) (*Cache, error)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	fi, err := os.Lstat(dir)
+	fi, err := lstat(dir)
 	if err != nil {
 		return nil, err
 	}
 	if err := vetDir(fi, dir); err != nil {
 		return nil, err
 	}
-	root, err := os.OpenRoot(dir)
+	root, err := openRoot(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -357,7 +357,7 @@ func (c *Cache) loadPins() {
 }
 
 func (c *Cache) savePins() error {
-	b, err := json.Marshal(c.pins)
+	b, err := marshalPins(c.pins)
 	if err != nil {
 		return err
 	}

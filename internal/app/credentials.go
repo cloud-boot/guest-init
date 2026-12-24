@@ -17,7 +17,7 @@ const maxCredentials = 64 << 10
 // loadCredentials reads the "auths" table of a Docker config.json: host to
 // base64 "user:password". No error repeats the content of the file.
 func loadCredentials(p string) (map[string]string, error) {
-	f, err := openSecret(p)
+	f, err := openCredentials(p)
 	if err != nil {
 		return nil, fmt.Errorf("credentials_file: %w", err)
 	}

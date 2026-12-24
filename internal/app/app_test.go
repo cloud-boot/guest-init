@@ -52,7 +52,7 @@ func TestModulesAreCurrent(t *testing.T) {
 	if err != nil {
 		t.Skip("wat2wasm is not installed")
 	}
-	for _, n := range []string{"hello", "exit3", "spin"} {
+	for _, n := range []string{"hello", "exit0", "exit3", "spin"} {
 		out := filepath.Join(t.TempDir(), n)
 		if msg, err := exec.Command(tool, "testdata/"+n+".wat", "-o", out).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v: %s", n, err, msg)
