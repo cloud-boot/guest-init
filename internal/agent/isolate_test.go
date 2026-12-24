@@ -10,6 +10,7 @@ import (
 
 	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/datasource"
+	"github.com/cloud-boot/hcl2eval/pkg/schema"
 )
 
 // TestMain makes this binary its own evaluator child: the agent's default
@@ -185,7 +186,7 @@ func TestEvaluatorRetry(t *testing.T) {
 			if n == 1 {
 				return nil, transient
 			}
-			return &config.Config{Hostname: "web"}, nil
+			return &config.Config{Config: schema.Config{Hostname: "web"}}, nil
 		})
 		if calls != 2 || evalFailed(e) {
 			t.Errorf("calls=%d evalfailed=%v", calls, evalFailed(e))

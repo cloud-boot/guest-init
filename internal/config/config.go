@@ -69,10 +69,8 @@ const (
 	MaxArgs      = schema.MaxArgs
 )
 
-// The document types are the schema's.
+// The document types are the schema's (Config, in app.go, extends it).
 type (
-	// Config is a parsed, evaluated and validated document.
-	Config = schema.Config
 	// User names an existing account and the keys to authorise for it.
 	User = schema.User
 	// WriteFile is one file to create.
@@ -111,7 +109,7 @@ func Parse(b []byte, d *datasource.Data) (*Config, error) {
 	if !HasHeader(b) {
 		return nil, errors.New("config: first line must be " + Header)
 	}
-	var doc schema.Document
+	var doc document
 	err := hcl2eval.Load(b, &doc, hcl2eval.Options{
 		Filename:    Filename,
 		ErrorPrefix: "config",
@@ -120,7 +118,7 @@ func Parse(b []byte, d *datasource.Data) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := schema.Build(&doc)
+	c, err := build(&doc)
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}

@@ -15,23 +15,6 @@ import (
 	"github.com/cloud-boot/guest-init/internal/datasource"
 )
 
-// TestMain makes this binary its own evaluator child (ChildMain) and the helper
-// processes of the tests below.
-func TestMain(m *testing.M) {
-	ChildMain()
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "helper-busy":
-			// A loop that never allocates: only RLIMIT_CPU stops it. Go ignores
-			// SIGXCPU, so the hard limit (one second later) does the killing.
-			LimitChild()
-			for {
-			}
-		}
-	}
-	os.Exit(m.Run())
-}
-
 // withChild points ParseIsolated at a program for the length of a test.
 func withChild(t *testing.T, spec ChildSpec) {
 	t.Helper()

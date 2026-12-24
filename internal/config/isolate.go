@@ -9,7 +9,6 @@ import (
 
 	"github.com/cloud-boot/guest-init/internal/datasource"
 	"github.com/cloud-boot/hcl2eval/pkg/hcl2eval/isolate"
-	"github.com/cloud-boot/hcl2eval/pkg/schema"
 )
 
 // The evaluator runs in a child process, under kernel limits (see the isolate
@@ -40,8 +39,8 @@ type envelope struct {
 }
 
 type result struct {
-	Error  string         `json:",omitempty"`
-	Config *schema.Config `json:",omitempty"`
+	Error  string  `json:",omitempty"`
+	Config *Config `json:",omitempty"`
 }
 
 // IsRefusal reports whether err is a deterministic refusal of the document: the
@@ -89,7 +88,7 @@ func ParseIsolated(b []byte, d *datasource.Data) (*Config, error) {
 
 // revalidate runs the result through the same checks the document went through.
 func revalidate(c *Config) (*Config, error) {
-	out, err := schema.Build(c.Document())
+	out, err := build(c.document())
 	if err != nil {
 		return nil, isolate.Refuse(fmt.Errorf("config: evaluator result: %w", err))
 	}

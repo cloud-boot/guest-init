@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("#guest-init\ncache_dir = \"/c\"\napp \"a\" {\n image = \"reg.example/a@sha256:abababababababababababababababababababababababababababababababab\"\n runtime = \"wasm\"\n mirrors = [\"https://u:p@m.example\"]\n}\n")

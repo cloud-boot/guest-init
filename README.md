@@ -216,9 +216,75 @@ writes, but a background process the program left behind keeps its descriptor,
 goes on writing to the rotated file (`.log.0`) after a rotation, and is not
 bounded by it.
 
+## `app` blocks (experimental)
+
+An `app` block pulls a WebAssembly application from an OCI registry into a
+cache directory and runs it. The syntax and behaviour may change.
+
+```hcl
+#guest-init
+cache_dir       = "/var/cache/guest-init"  # the default
+cache_max_bytes = 1073741824               # the default, 1 GiB
+
+app "hello" {
+  image   = "registry.example/demo/hello@sha256:<64 hex digits>"
+  runtime = "wasm"
+  args    = ["--greet", instance.name]
+  env     = { REGION = instance.availability_zone }
+  mirrors = ["https://mirror.example"]
+  credentials_file = "/etc/guest-init/registry-auth.json"
+}
+```
+
+- `image` names the manifest by digest (`registry/repository@sha256:...`, with
+  the registry host written out). A tag alone is refused.
+- The artifact is an OCI image manifest (or an index, whose wasm
+  platform entry is taken) with exactly one
+  layer of media type `application/wasm`, at most 256 MiB.
+- `cache_dir` must be empty (`lost+found` apart) when first used: it is then
+  marked with a `guest-init-cache` file. A directory with content and no such
+  file is refused and nothing in it is touched.
+- `--exec-timeout` covers compiling the module too. It stops between two
+  functions of the module: reading and validating it, and compiling one huge
+  function, are not interrupted, and a module may be 256 MiB.
+- `runtime` accepts `wasm` only; `native` and `vmm` are refused as not
+  implemented. The module is a WASI preview 1 command, run by
+  [wazero](https://wazero.io) with `args` (after the app name as `argv[0]`),
+  `env`, and stdout and stderr in `/var/log/guest-init/app-<name>.log`. It gets
+  no directory and no socket, and at most 256 MiB of memory.
+- Each app is started once per instance, after `file` and `run`, within
+  `--exec-timeout`. This is not supervision: nothing restarts it, and it must
+  return. A failing app does not stop the next one, and marks the `config` step
+  failed.
+- Lookup order for every blob: the cache, then each of `mirrors`, then the
+  registry. So a second run needs no network. A mirror gets at most 2 minutes,
+  and at most its share of the time left, so that the registry is still asked;
+  the registry gets all that remains.
+- A redirect from `https` to plain `http` is refused.
+- The cache is **not trusted** (it may be shared or filled beforehand): a blob
+  is used only if its sha256 matches, and a damaged one is fetched again. It is
+  opened as an `os.Root`. Above `cache_max_bytes` the least recently used blobs
+  are removed, never those of the current configuration, and those of the
+  previous one only when the current one does not fit beside them. Which blobs
+  an image needs is read from its verified manifest, not taken from the cache.
+  The quota can be exceeded by one blob.
+- Credentials come only from `credentials_file`, a Docker-style
+  `{"auths": {"host": {"auth": "..."}}}` file, owned by the agent's user, not
+  accessible to group or others, and not a symbolic link (on Windows these
+  checks are limited to the link). They are sent to that host only, over HTTPS
+  (or to a loopback address), and never to a redirect target or a mirror on
+  another host. A mirror is `https://` (`http://` for loopback) with no
+  credentials, query or fragment.
+- On OpenBSD wazero has no compiler: modules are interpreted.
+- Not done: a persistent compilation cache. wazero checks cached native code
+  with CRC32-C only, so it must not be read from the cache directory without
+  signed entries; each start compiles the module again.
+
 ## Security
 
-- Every fetch and file read has a size cap; redirects are refused.
+- Every fetch and file read has a size cap; redirects are refused (except by
+  `app` pulls, where registries redirect blobs: the content is verified by
+  digest and credentials do not follow).
 - Every write goes through an `os.Root` confined under `--root`: absolute,
   cleaned paths only, `..` and symlink escapes are refused, targets that are
   symlinks or directories are refused, writes are atomic. Under `--root /` the
@@ -281,7 +347,7 @@ bounded by it.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
-  `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
+  `FuzzOpenImage`, `FuzzParseApps`) with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.

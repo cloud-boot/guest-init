@@ -84,6 +84,7 @@ jobs:
           mkdir -p bin
           go test -c -o bin/config.test ./internal/config
           go test -c -o bin/agent.test ./internal/agent
+          go test -c -o bin/app.test ./internal/app
           go test -c -o bin/guest-init.test ./cmd/guest-init
       - name: start the OpenBSD VM
         uses: cross-platform-actions/action@v1.9.0
@@ -97,6 +98,7 @@ jobs:
           uname -a
           (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
           (cd internal/agent && ../../bin/agent.test -test.count=1)
+          (cd internal/app && ../../bin/app.test -test.count=1)
           (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
       # The rc.d script is what starts the agent at boot, and no Go test runs
       # it: install it with a stub in place of the agent, start it through

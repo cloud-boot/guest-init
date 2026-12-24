@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/cloud-boot/guest-init/internal/agent"
+	"github.com/cloud-boot/guest-init/internal/app"
 	"github.com/cloud-boot/guest-init/internal/config"
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
@@ -84,7 +85,9 @@ func runCmd() *cobra.Command {
 		Long: `Fetches instance data from the config drive and/or the metadata service,
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
-script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
+script or a #guest-init HCL2 document (hostname, user, file, run and, as an
+experiment, app: a wasm module pulled from an OCI registry by digest and run
+once, within --exec-timeout; see the README).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
 the next boot; a new instance id runs everything again. With --root other than
@@ -175,13 +178,21 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 		}
 	}()
 
-	var runner agent.Runner = agent.ExecRunner{Out: out, LogDir: "/var/log/guest-init"}
-	if !live {
+	programs := agent.ExecRunner{Out: out, LogDir: "/var/log/guest-init"}
+	var runner agent.Runner = programs
+	var apps agent.AppRunner
+	if live {
+		apps = &app.Manager{
+			Logf:    func(f string, a ...any) { fmt.Fprintf(out, "guest-init: "+f+"\n", a...) },
+			Output:  func(name string, fn func(io.Writer) error) error { return programs.Capture("app-"+name, fn) },
+			Timeout: o.scriptTimeout,
+		}
+	} else {
 		runner = dryRunner{out}
 	}
 	a := &agent.Agent{
 		Root: r, Platform: p, StateDir: o.stateDir, User: o.user,
-		Runner: runner, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
+		Runner: runner, Apps: apps, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
 	}
 	return a.Apply(ctx, data)
 }
