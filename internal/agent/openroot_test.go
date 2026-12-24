@@ -240,7 +240,9 @@ func runTouch(t *testing.T, logs string) (bool, error) {
 	t.Helper()
 	marker := filepath.Join(t.TempDir(), "ran")
 	t.Setenv("GUEST_INIT_TOUCH", marker)
-	err := ExecRunner{Out: io.Discard, LogDir: logs}.Run(context.Background(), os.Args[0], "-test.run=^TestHelperTouch$")
+	err := noCrash(t, func() error {
+		return ExecRunner{Out: io.Discard, LogDir: logs}.Run(context.Background(), os.Args[0], "-test.run=^TestHelperTouch$")
+	})
 	_, serr := os.Stat(marker)
 	return serr == nil, err
 }

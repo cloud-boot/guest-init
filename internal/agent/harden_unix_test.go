@@ -18,11 +18,20 @@ func TestOpenLogDirDoesNotBlockOnFifo(t *testing.T) {
 		t.Skipf("no mkfifo: %v", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- vetDir(p) }()
+	// A crash in this goroutine would take the test binary down without saying
+	// which guard is gone: report it as no refusal.
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- nil
+			}
+		}()
+		done <- vetDir(p)
+	}()
 	select {
 	case err := <-done:
 		if err == nil {
-			t.Fatal("a FIFO was accepted as the log directory")
+			t.Fatal("a FIFO was not refused as the log directory: accepted, or the code ran on with nothing held")
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("open of a FIFO blocked")
