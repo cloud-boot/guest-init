@@ -198,16 +198,18 @@ when it exits. So guest-init never waits for a daemon the program started in
 the background, and that daemon is never killed by a broken pipe: what it
 prints later goes on landing in the log file.
 
-The log directory is checked first: a symbolic link or a non-directory is
-refused, and on unix so is one not owned by the effective user or writable by
-its group or others (guest-init does not repair someone else's directory; one it
-creates is 0700). The log file is then opened without following a symbolic link
-(`O_NOFOLLOW`, plus `O_NONBLOCK|O_NOCTTY`); on unix a file with more than one
-link is refused, anything that is not a regular file is refused (judged on the
-open descriptor), and the file is forced to mode 0600 and to the effective
-user's ownership. On Windows a link or reparse point is refused by a check made
-just before the open: a link swapped in between that check and the open is
-followed (there is no `O_NOFOLLOW`; creating a link needs a privilege there).
+The log directory is opened once (`os.Root`) and checked: a symbolic link or a
+non-directory is refused, and on unix so is one not owned by the effective user
+or writable by its group or others (guest-init does not repair someone else's
+directory; one it creates is 0700). The rotation and the open then go through
+that open directory, not through its path, so someone who can write in the
+parent (Ubuntu's `/var/log` is `root:syslog` 0775) and replaces the directory
+after the check redirects nothing. A log file that is a symbolic link is refused,
+including one swapped in just before the open (the name is compared with the
+file that was opened). On unix the open also uses `O_NONBLOCK|O_NOCTTY` and a
+file with more than one link is refused; anything that is not a regular file is
+refused (judged on the open descriptor), and the file is forced to mode 0600 and
+to the effective user's ownership.
 
 When a log is larger than 4 MiB at the start of a run it is renamed to
 `<program>.log.0`, replacing the previous one, and a fresh file is opened. The

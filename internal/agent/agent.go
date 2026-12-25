@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,10 +72,13 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 		return nil, err
 	}
 	// A directory this call just made is 0700 and ours; an existing one is judged.
-	if err := vetLogDir(r.LogDir); err != nil {
+	root, err := openLogDir(r.LogDir)
+	if err != nil {
 		return nil, err
 	}
-	return openLog(path.Join(r.LogDir, path.Base(name)+".log"))
+	// The file stays open without the Root.
+	defer root.Close()
+	return openLog(root, filepath.Base(name)+".log")
 }
 
 // maxLogSize is the size above which a program's log is rotated: the file is
@@ -83,36 +87,75 @@ func (r ExecRunner) logFile(name string) (*os.File, error) {
 // what a single run writes.
 const maxLogSize = 4 << 20
 
-// openLog opens p for append, creating it with mode 0600. It refuses a symbolic
-// link and anything that is not a regular file, and forces the mode of a file
-// that already existed (which may be looser, or owned by a previous setup).
-func openLog(p string) (*os.File, error) {
-	// A first look, for a clear error and for the rotation. On unix the refusal
-	// does not rest on it: the open below does not follow a link and the
-	// descriptor is judged after the open, so a swap in between cannot help. On
-	// Windows it does: there is no O_NOFOLLOW, a link swapped in between this
-	// look and the open is followed, and the handle then describes its target.
-	if fi, err := os.Lstat(p); err == nil {
+// openLogFile is root.OpenFile; a variable so a test can change the file system
+// just before the open, which otherwise only a race does.
+var openLogFile = func(root *os.Root, name string) (*os.File, error) {
+	const flags = os.O_RDWR | os.O_APPEND | openExtra
+	// Creation is exclusive, which never follows a link; an existing name is
+	// then opened without O_CREATE, so nothing is made through a link.
+	f, err := root.OpenFile(name, flags|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		f, err = root.OpenFile(name, flags, 0)
+	}
+	return f, err
+}
+
+// openLog opens name in root for append, creating it with mode 0600, after
+// rotating it if it is over maxLogSize. It refuses a symbolic link and anything
+// that is not a regular file, and forces the mode of a file that already existed
+// (which may be looser, or owned by a previous setup).
+func openLog(root *os.Root, name string) (*os.File, error) {
+	p := path.Join(root.Name(), name)
+	// A first look, for a clear error and for the rotation. The refusal of a
+	// link does not rest on it: see vetName.
+	if fi, err := root.Lstat(name); err == nil {
 		if !fi.Mode().IsRegular() {
 			return nil, fmt.Errorf("%s is not a regular file (%s): refused", p, fi.Mode().Type())
 		}
 		if fi.Size() > maxLogSize {
-			if err := os.Rename(p, p+".0"); err != nil {
+			if err := root.Rename(name, name+".0"); err != nil {
 				return nil, fmt.Errorf("rotate %s: %w", p, err)
 			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_APPEND|os.O_CREATE|noFollow, 0o600)
+	f, err := openLogFile(root, name)
 	if err != nil {
 		return nil, fmt.Errorf("open %s (a symbolic link is refused): %w", p, err)
 	}
-	if err := vetFile(f, p); err != nil {
+	// vetName comes first: vetFile changes the owner and the mode.
+	err = vetName(root, f, name, p)
+	if err == nil {
+		err = vetFile(f, p)
+	}
+	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	return f, nil
+}
+
+// vetName requires name in root to be the very file f. A Root follows a link
+// that stays inside it, even with O_NOFOLLOW, so a link swapped in before the
+// open is caught here: the link itself is not the file that was opened. The
+// link count is judged on the entry as seen here, and again on f by vetLog.
+func vetName(root *os.Root, f *os.File, name, p string) error {
+	named, err := root.Lstat(name)
+	if err != nil {
+		return err
+	}
+	opened, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(named, opened) {
+		return fmt.Errorf("%s is a symbolic link, or was replaced while being opened: refused", p)
+	}
+	if err := checkLinks(named, p); err != nil {
+		return err
+	}
+	return nil
 }
 
 // vetFile is vetLog; a variable so a test can make the check fail after an
@@ -136,10 +179,39 @@ func vetLog(f *os.File, p string) error {
 	return f.Chmod(0o600)
 }
 
-// vetLogDir refuses a log directory that is a link or not a directory, and on
-// unix one that is not owned by the effective user or is writable by others. It
-// does not repair someone else's directory.
-func vetLogDir(dir string) error {
+// openDirRoot holds the directory dir open. The trailing "." makes anything that
+// is not a directory fail at once: a FIFO under that name would otherwise be
+// waited on. A variable so a test can change the file system between this open
+// and the checks, which otherwise only a race does.
+var openDirRoot = func(dir string) (*os.Root, error) {
+	return os.OpenRoot(dir + string(os.PathSeparator) + ".")
+}
+
+// openLogDir opens the log directory and judges the directory it holds: it
+// refuses a link or anything that is not a directory, and on unix one that is
+// not owned by the effective user or is writable by others. It does not repair
+// someone else's directory. Every later access goes through the returned Root,
+// so replacing the name afterwards (by someone who can write in the parent
+// directory) redirects nothing.
+func openLogDir(dir string) (*os.Root, error) {
+	root, err := openDirRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open log directory %s: %w", dir, err)
+	}
+	if err := vetLogDir(root, dir); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// vetLogDir judges root, which was opened as dir.
+func vetLogDir(root *os.Root, dir string) error {
+	held, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	// The open follows a link: the name must be the directory itself.
 	fi, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -147,7 +219,18 @@ func vetLogDir(dir string) error {
 	if !fi.IsDir() {
 		return fmt.Errorf("log directory %s is not a directory (%s): refused", dir, fi.Mode().Type())
 	}
-	return vetDirOwner(fi, dir)
+	if err := vetSameDir(fi, held, dir); err != nil {
+		return err
+	}
+	return vetDirOwner(held, dir)
+}
+
+// vetSameDir refuses when the directory named dir is not the one held open.
+func vetSameDir(fi, held os.FileInfo, dir string) error {
+	if !os.SameFile(fi, held) {
+		return fmt.Errorf("log directory %s was replaced while being opened: refused", dir)
+	}
+	return nil
 }
 
 // Run implements Runner.
@@ -163,7 +246,7 @@ func (r ExecRunner) Run(ctx context.Context, name string, args ...string) error 
 	c := exec.CommandContext(ctx, name, args...)
 	c.Stdout, c.Stderr = f, f
 	runErr := c.Run()
-	pw := NewPrefixWriter(r.Out, "guest-init: ["+path.Base(name)+"] ")
+	pw := NewPrefixWriter(r.Out, "guest-init: ["+filepath.Base(name)+"] ")
 	_, _ = io.Copy(pw, io.NewSectionReader(f, start, maxEcho))
 	pw.Flush()
 	return runErr

@@ -11,28 +11,36 @@ import (
 	"time"
 )
 
-// The open itself refuses a link, so a link swapped in after the Lstat of
-// openLog is not followed either.
-func TestNoFollowRefusesLinkAtOpen(t *testing.T) {
-	dir := t.TempDir()
-	victim := filepath.Join(dir, "victim")
-	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
-		t.Fatal(err)
+// A FIFO under the log directory's name is refused at once, not waited on.
+func TestOpenLogDirDoesNotBlockOnFifo(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "fifo")
+	if err := mkfifo(p); err != nil {
+		t.Skipf("no mkfifo: %v", err)
 	}
-	link := filepath.Join(dir, "l")
-	if err := os.Symlink(victim, link); err != nil {
-		t.Fatal(err)
-	}
-	f, err := os.OpenFile(link, os.O_RDWR|os.O_APPEND|os.O_CREATE|noFollow, 0o600)
-	if err == nil {
-		f.Close()
-		t.Fatal("open followed the link")
+	done := make(chan error, 1)
+	// A crash in this goroutine would take the test binary down without saying
+	// which guard is gone: report it as no refusal.
+	go func() {
+		defer func() {
+			if recover() != nil {
+				done <- nil
+			}
+		}()
+		done <- vetDir(p)
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a FIFO was not refused as the log directory: accepted, or the code ran on with nothing held")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("open of a FIFO blocked")
 	}
 }
 
 // A device or FIFO swapped in during a race is not waited on: the open of a
 // FIFO with no writer returns at once.
-func TestNoFollowDoesNotBlockOnFifo(t *testing.T) {
+func TestOpenExtraDoesNotBlockOnFifo(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "fifo")
 	if err := mkfifo(p); err != nil {
 		t.Skipf("no mkfifo: %v", err)
@@ -41,7 +49,7 @@ func TestNoFollowDoesNotBlockOnFifo(t *testing.T) {
 	go func() {
 		defer close(done)
 		// Read-only so that, without O_NONBLOCK, it would wait for a writer.
-		if f, err := os.OpenFile(p, os.O_RDONLY|noFollow, 0); err == nil {
+		if f, err := os.OpenFile(p, os.O_RDONLY|openExtra, 0); err == nil {
 			f.Close()
 		}
 	}()
@@ -67,7 +75,7 @@ func TestOpenLogRefusesHardLink(t *testing.T) {
 	if err := os.Link(target, p); err != nil {
 		t.Skipf("no hard links: %v", err)
 	}
-	f, err := openLog(p)
+	f, err := openLogAt(p)
 	if err == nil {
 		f.Close()
 		t.Fatal("hard link opened")
@@ -112,7 +120,7 @@ func TestOpenLogChownsToEffectiveUser(t *testing.T) {
 	old := chownFile
 	chownFile = func(f *os.File, uid, gid int) error { gotUID, gotGID = uid, gid; return nil }
 	defer func() { chownFile = old }()
-	f, err := openLog(filepath.Join(t.TempDir(), "p.log"))
+	f, err := openLogAt(filepath.Join(t.TempDir(), "p.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +131,7 @@ func TestOpenLogChownsToEffectiveUser(t *testing.T) {
 
 	want := errors.New("no chown")
 	chownFile = func(*os.File, int, int) error { return want }
-	f, err = openLog(filepath.Join(t.TempDir(), "q.log"))
+	f, err = openLogAt(filepath.Join(t.TempDir(), "q.log"))
 	if f != nil || !errors.Is(err, want) {
 		t.Fatalf("got %v, %v", f, err)
 	}
@@ -139,7 +147,7 @@ func TestVetLogDirRefusesLooseMode(t *testing.T) {
 		if err := os.Chmod(d, mode); err != nil {
 			t.Fatal(err)
 		}
-		if err := vetLogDir(d); err == nil || !strings.Contains(err.Error(), "writable") {
+		if err := vetDir(d); err == nil || !strings.Contains(err.Error(), "writable") {
 			t.Fatalf("mode %v: %v", mode, err)
 		}
 		if fi, _ := os.Stat(d); fi.Mode().Perm() != mode {
@@ -153,7 +161,7 @@ func TestVetLogDirRefusesLooseMode(t *testing.T) {
 	if err := os.Chmod(d, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := vetLogDir(d); err != nil {
+	if err := vetDir(d); err != nil {
 		t.Fatalf("0750 refused: %v", err)
 	}
 }
@@ -163,7 +171,7 @@ func TestVetLogDirRefusesForeignOwner(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root owns /")
 	}
-	if err := vetLogDir("/"); err == nil || !strings.Contains(err.Error(), "owned by") {
+	if err := vetDir("/"); err == nil || !strings.Contains(err.Error(), "owned by") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -177,5 +185,83 @@ func TestVetDirOwnerNoStat(t *testing.T) {
 	err = noCrash(t, func() error { return vetDirOwner(fakeInfo{fi}, "x") })
 	if err == nil || !strings.Contains(err.Error(), "its owner") {
 		t.Fatalf("got %v, want a refusal naming the owner", err)
+	}
+}
+
+// A dangling link put under the log's name just before the open is refused,
+// and its target is not created.
+func TestOpenLogDanglingLinkCreatesNothing(t *testing.T) {
+	for _, target := range []string{"planted", "sub/planted"} {
+		dir := logDir(t)
+		if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "p.log")
+		old := openLogFile
+		openLogFile = func(root *os.Root, name string) (*os.File, error) {
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			return old(root, name)
+		}
+		t.Cleanup(func() { openLogFile = old })
+		f, err := openLogAt(p)
+		openLogFile = old
+		if err == nil {
+			f.Close()
+			t.Fatal("link used")
+		}
+		if _, err := os.Lstat(filepath.Join(dir, target)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the link's target was created (%v)", target, err)
+		}
+	}
+}
+
+// The link count is checked on the vetted entry, not only on the handle later.
+func TestOpenLogChecksLinkCountOnEntry(t *testing.T) {
+	dir := logDir(t)
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "p.log")
+	if err := os.Link(other, p); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	old := vetFile
+	vetFile = func(f *os.File, name string) error {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		return old(f, name)
+	}
+	t.Cleanup(func() { vetFile = old })
+	f, err := openLogAt(p)
+	if err == nil {
+		f.Close()
+		t.Fatal("a file with two names was opened")
+	}
+	if !strings.Contains(err.Error(), "links") {
+		t.Fatalf("got %v, want a refusal for the link count", err)
+	}
+}
+
+// The handle itself is judged for its link count too.
+func TestVetLogRefusesSecondName(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(p, filepath.Join(dir, "b")); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := vetLog(f, p); err == nil || !strings.Contains(err.Error(), "links") {
+		t.Fatalf("got %v, want a refusal for the link count", err)
 	}
 }
