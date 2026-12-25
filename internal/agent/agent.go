@@ -90,7 +90,14 @@ const maxLogSize = 4 << 20
 // openLogFile is root.OpenFile; a variable so a test can change the file system
 // just before the open, which otherwise only a race does.
 var openLogFile = func(root *os.Root, name string) (*os.File, error) {
-	return root.OpenFile(name, os.O_RDWR|os.O_APPEND|os.O_CREATE|openExtra, 0o600)
+	const flags = os.O_RDWR | os.O_APPEND | openExtra
+	// Creation is exclusive, which never follows a link; an existing name is
+	// then opened without O_CREATE, so nothing is made through a link.
+	f, err := root.OpenFile(name, flags|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		f, err = root.OpenFile(name, flags, 0)
+	}
+	return f, err
 }
 
 // openLog opens name in root for append, creating it with mode 0600, after
@@ -131,7 +138,8 @@ func openLog(root *os.Root, name string) (*os.File, error) {
 
 // vetName requires name in root to be the very file f. A Root follows a link
 // that stays inside it, even with O_NOFOLLOW, so a link swapped in before the
-// open is caught here: the link itself is not the file that was opened.
+// open is caught here: the link itself is not the file that was opened. The
+// link count is judged on the entry as seen here, and again on f by vetLog.
 func vetName(root *os.Root, f *os.File, name, p string) error {
 	named, err := root.Lstat(name)
 	if err != nil {
@@ -143,6 +151,9 @@ func vetName(root *os.Root, f *os.File, name, p string) error {
 	}
 	if !os.SameFile(named, opened) {
 		return fmt.Errorf("%s is a symbolic link, or was replaced while being opened: refused", p)
+	}
+	if err := checkLinks(named, p); err != nil {
+		return err
 	}
 	return nil
 }

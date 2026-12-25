@@ -187,3 +187,81 @@ func TestVetDirOwnerNoStat(t *testing.T) {
 		t.Fatalf("got %v, want a refusal naming the owner", err)
 	}
 }
+
+// A dangling link put under the log's name just before the open is refused,
+// and its target is not created.
+func TestOpenLogDanglingLinkCreatesNothing(t *testing.T) {
+	for _, target := range []string{"planted", "sub/planted"} {
+		dir := logDir(t)
+		if err := os.Mkdir(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "p.log")
+		old := openLogFile
+		openLogFile = func(root *os.Root, name string) (*os.File, error) {
+			if err := os.Symlink(target, p); err != nil {
+				t.Fatal(err)
+			}
+			return old(root, name)
+		}
+		t.Cleanup(func() { openLogFile = old })
+		f, err := openLogAt(p)
+		openLogFile = old
+		if err == nil {
+			f.Close()
+			t.Fatal("link used")
+		}
+		if _, err := os.Lstat(filepath.Join(dir, target)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s: the link's target was created (%v)", target, err)
+		}
+	}
+}
+
+// The link count is checked on the vetted entry, not only on the handle later.
+func TestOpenLogChecksLinkCountOnEntry(t *testing.T) {
+	dir := logDir(t)
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "p.log")
+	if err := os.Link(other, p); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	old := vetFile
+	vetFile = func(f *os.File, name string) error {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		return old(f, name)
+	}
+	t.Cleanup(func() { vetFile = old })
+	f, err := openLogAt(p)
+	if err == nil {
+		f.Close()
+		t.Fatal("a file with two names was opened")
+	}
+	if !strings.Contains(err.Error(), "links") {
+		t.Fatalf("got %v, want a refusal for the link count", err)
+	}
+}
+
+// The handle itself is judged for its link count too.
+func TestVetLogRefusesSecondName(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a")
+	if err := os.WriteFile(p, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(p, filepath.Join(dir, "b")); err != nil {
+		t.Skipf("no hard links: %v", err)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := vetLog(f, p); err == nil || !strings.Contains(err.Error(), "links") {
+		t.Fatalf("got %v, want a refusal for the link count", err)
+	}
+}

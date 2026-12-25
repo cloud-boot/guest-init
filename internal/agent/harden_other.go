@@ -12,3 +12,6 @@ func vetPlatform(*os.File, os.FileInfo, string) error { return nil }
 
 // vetDirOwner: no owner or mode bits to check here.
 func vetDirOwner(os.FileInfo, string) error { return nil }
+
+// checkLinks: no link count to read here.
+func checkLinks(os.FileInfo, string) error { return nil }
