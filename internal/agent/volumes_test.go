@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -101,6 +102,54 @@ func TestVolumeRecordIsCheckedAgain(t *testing.T) {
 	os.Mkdir(rec, 0o700)
 	if err := e.a.Apply(context.Background(), data("i-vol", volumeDoc)); err == nil {
 		t.Fatal("a record that cannot be written is reported")
+	}
+}
+
+// returns fails the test if f panics where it must return an error.
+func returns(t *testing.T, f func() error) (err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatal("panicked instead of returning an error:", r)
+		}
+	}()
+	return f()
+}
+
+func TestVolumeErrorsAreReturned(t *testing.T) {
+	e := setup(t)
+	rec := filepath.Join(e.dir, "var/lib/guest-init/i-vol/volumes.json")
+	if err := os.MkdirAll(rec, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := func() error {
+		_, err := e.a.recordedVolumes("i-vol")
+		return err
+	}
+	// A record that cannot be read is that error, not one about its content.
+	var syntax *json.SyntaxError
+	if err := returns(t, record); err == nil || errors.As(err, &syntax) {
+		t.Fatal("unreadable record:", err)
+	}
+	if err := os.Remove(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rec, []byte(`[{"Name":"data","Size":1073741824,"Mount":"/etc"}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := returns(t, record); err == nil {
+		t.Fatal("a record mounting over /etc is accepted")
+	}
+	var failed []string
+	err := returns(t, func() (err error) {
+		failed, err = e.a.applyVolumes(context.Background(), []config.Volume{{Mount: "/data"}})
+		return err
+	})
+	if err == nil || !slices.Equal(failed, []string{"/data"}) {
+		t.Fatal("no applier:", failed, err)
+	}
+	if err := returns(t, func() error { _, err := e.a.lookup("nobody-here"); return err }); err == nil {
+		t.Fatal("unknown account accepted")
 	}
 }
 
