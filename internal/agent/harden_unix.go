@@ -30,6 +30,15 @@ func vetPlatform(f *os.File, fi os.FileInfo, p string) error {
 // chownFile is f.Chown; a variable so a test can see what is asked of it.
 var chownFile = func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) }
 
+// fileOwner is the uid owning fi; a variable so a test can stand in for root.
+var fileOwner = func(fi os.FileInfo) (int, bool) {
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(st.Uid), true
+}
+
 // checkLinks refuses a file with more than one name: a hard link planted in the
 // log directory to a file elsewhere would have that file written to.
 func checkLinks(fi os.FileInfo, p string) error {

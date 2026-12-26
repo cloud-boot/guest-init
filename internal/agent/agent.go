@@ -326,6 +326,8 @@ type Agent struct {
 	// afterChecks is a test seam, called once the last check has passed: what a
 	// process of the user does here must not reach outside the home.
 	afterChecks func()
+	// afterWrite is a test seam, called once authorized_keys is in place.
+	afterWrite func()
 }
 
 func (a *Agent) state() string {
@@ -810,28 +812,37 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	if err := a.noSymlinks(acc.home, file); err != nil {
 		return err
 	}
-	// A missing home directory is created as the user's own, 0755, not as a
-	// 0700 directory of root that the user could not enter.
+	// Owner and group to give what is created; -1 leaves them alone.
+	root := geteuid() == 0
+	uid, gid := -1, -1
+	if root {
+		uid, gid = acc.uid, acc.gid
+	}
 	if _, err := a.Root.Lstat(acc.home); errors.Is(err, fs.ErrNotExist) {
-		if err := a.Root.MkdirAll(acc.home, 0o755); err != nil {
+		if err := a.createHome(acc.home, uid, gid); err != nil {
 			return fmt.Errorf("create home %s: %w", acc.home, err)
-		}
-		if geteuid() == 0 {
-			if err := a.Root.Chown(acc.home, acc.uid, acc.gid); err != nil {
-				return err
-			}
 		}
 	}
 	// From here on the home directory is its own confinement root: every
 	// operation below is relative to a descriptor held on it, so a user process
 	// that swaps ~/.ssh for a link to /root/.ssh cannot redirect a root-owned
-	// read, write or chown; the kernel refuses the escape (os.Root). The checks
-	// stay as a clearer refusal of links that remain inside the home.
+	// read or write; the kernel refuses the escape (os.Root). The checks stay as
+	// a clearer refusal of links that remain inside the home.
+	//
+	// Nothing below is chown-ed, chmod-ed or copied by name: a user process can
+	// rename or link another file there meanwhile.
 	hr, err := a.Root.Sub(acc.home)
 	if err != nil {
 		return err
 	}
 	defer hr.Close()
+	// passwd names a home; only the directory itself says whose it is (daemon
+	// has /root on OpenBSD).
+	if root {
+		if err := ownedBy(hr, "home "+acc.home, acc.uid); err != nil {
+			return err
+		}
+	}
 	const hdir, hfile = "/.ssh", "/.ssh/authorized_keys"
 	if err := hr.MkdirAll(hdir, 0o700); err != nil {
 		return err
@@ -846,10 +857,29 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	if a.afterChecks != nil {
 		a.afterChecks()
 	}
-	var have []byte
-	if b, err := hr.ReadFile(hfile, 1<<20); err == nil {
-		have = b
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	sr, err := hr.Sub(hdir)
+	if err != nil {
+		return err
+	}
+	defer sr.Close()
+	if root {
+		if err := adoptSSHDir(sr, dir, uid, gid); err != nil {
+			return err
+		}
+	}
+	// What is read here is copied into a file of the user: it must be theirs
+	// already, not a hard link to (or a rename of) a file only root may read.
+	const name = "/authorized_keys"
+	have, err := sr.ReadVetted(name, 1<<20, openExtra, func(fi fs.FileInfo) error {
+		if err := checkLinks(fi, file); err != nil {
+			return err
+		}
+		if root {
+			return checkOwner(fi, file, acc.uid)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	seen := map[string]bool{}
@@ -866,22 +896,197 @@ func (a *Agent) installKeys(user string, keys []string) error {
 			seen[k] = true
 		}
 	}
-	if err := hr.WriteFile(hfile, []byte(out), 0o600); err != nil {
+	if err := sr.WriteFileOwned(name, []byte(out), 0o600, uid, gid); err != nil {
 		return err
 	}
-	if geteuid() == 0 {
-		for _, p := range []string{hdir, hfile} {
-			if err := hr.Chown(p, acc.uid, acc.gid); err != nil {
-				return err
-			}
-		}
+	if a.afterWrite != nil {
+		a.afterWrite()
 	}
 	return nil
 }
 
+// createHome creates a missing home directory as the account's own, 0755, not
+// as a 0700 directory of root that the user could not enter. As root (uid >= 0)
+// every directory above it must be one only root can change: elsewhere a link
+// planted on the way would have the directory made, and given away, anywhere.
+func (a *Agent) createHome(home string, uid, gid int) error {
+	if uid < 0 {
+		return a.Root.MkdirAll(home, 0o755)
+	}
+	pr, err := a.openDir(path.Dir(home), true)
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+	base := "/" + path.Base(home)
+	if err := pr.MkdirAll(base, 0o755); err != nil {
+		return err
+	}
+	hr, err := pr.Sub(base)
+	if err != nil {
+		return err
+	}
+	defer hr.Close()
+	return hr.ChownSelf(uid, gid)
+}
+
+// writeFile writes one write_files entry. As root, a symlink on the way that
+// stands in a directory another than root can change is refused: whoever can
+// change it would choose where root writes.
+func (a *Agent) writeFile(p string, data []byte, perm fs.FileMode) error {
+	c, err := confine.Clean(p)
+	if err != nil || c == "/" || geteuid() != 0 {
+		// WriteFile refuses the first two itself.
+		return a.Root.WriteFile(p, data, perm)
+	}
+	d, err := a.openDir(path.Dir(c), false)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.WriteFile("/"+path.Base(c), data, perm)
+}
+
+// openDir opens the clean path dir, creating what is missing (0755). While
+// every directory passed is one only root can change, names are resolved as
+// usual. From the first that is not (refused outright when strict), each step
+// is taken from the directory already open and must be a directory itself, not
+// a symlink: the one looked at is the one opened.
+func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
+	cur, err := a.Root.Sub("/")
+	if err != nil {
+		return nil, err
+	}
+	walked, trusted := "/", true
+	for _, el := range append(strings.Split(strings.Trim(dir, "/"), "/"), "") {
+		if trusted {
+			err := onlyRootWrites(cur, walked)
+			if err != nil && strict {
+				cur.Close()
+				return nil, err
+			}
+			trusted = err == nil
+		}
+		if el == "" {
+			break
+		}
+		walked = path.Join(walked, el)
+		var next *confine.Root
+		if trusted {
+			if err = a.Root.MkdirAll(walked, 0o755); err == nil {
+				next, err = a.Root.Sub(walked)
+			}
+		} else {
+			next, err = subDir(cur, "/"+el, walked)
+		}
+		cur.Close()
+		if err != nil {
+			return nil, err
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+// beforeOpen is a test seam, called between the look at a directory and its
+// opening.
+var beforeOpen func()
+
+// subDir opens the directory name of r (p in messages), creating it if absent,
+// and refuses a symlink, including one put there while it is being opened.
+func subDir(r *confine.Root, name, p string) (*confine.Root, error) {
+	// Looked at first: MkdirAll follows a link and says something else.
+	li, err := r.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		if err = r.MkdirAll(name, 0o755); err == nil {
+			li, err = r.Lstat(name)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if li.Mode()&fs.ModeSymlink != 0 {
+		return nil, fmt.Errorf("%w: %s", confine.ErrSymlink, p)
+	}
+	if beforeOpen != nil {
+		beforeOpen()
+	}
+	sub, err := r.Sub(name)
+	if err != nil {
+		return nil, err
+	}
+	si, err := sub.Stat()
+	if err == nil && !os.SameFile(li, si) {
+		err = fmt.Errorf("%s changed while it was opened: refused", p)
+	}
+	if err != nil {
+		sub.Close()
+		return nil, err
+	}
+	return sub, nil
+}
+
+// onlyRootWrites refuses a directory, open as r, that someone but root can
+// change.
+func onlyRootWrites(r *confine.Root, p string) error {
+	fi, err := r.Stat()
+	if err != nil {
+		return err
+	}
+	if err := checkOwner(fi, p, 0); err != nil {
+		return err
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is writable by its group or others (%v): refused", p, fi.Mode().Perm())
+	}
+	return nil
+}
+
+// ownedBy refuses a directory, open as r, that uid does not own.
+func ownedBy(r *confine.Root, p string, uid int) error {
+	fi, err := r.Stat()
+	if err != nil {
+		return err
+	}
+	return checkOwner(fi, p, uid)
+}
+
+// checkOwner refuses fi unless uid owns it.
+func checkOwner(fi fs.FileInfo, p string, uid int) error {
+	got, ok := fileOwner(fi)
+	if !ok {
+		return fmt.Errorf("%s: cannot read its owner: refused", p)
+	}
+	if got != uid {
+		return fmt.Errorf("%s is owned by uid %d, not %d: refused", p, got, uid)
+	}
+	return nil
+}
+
+// adoptSSHDir accepts a .ssh directory, open as r, that is the account's, or an
+// empty one of root (such as the one just created), which it gives to the
+// account.
+func adoptSSHDir(r *confine.Root, p string, uid, gid int) error {
+	err := ownedBy(r, p, uid)
+	if err == nil {
+		return nil
+	}
+	if ownedBy(r, p, 0) != nil {
+		return err
+	}
+	es, rerr := r.ReadDir("/")
+	if rerr != nil {
+		return rerr
+	}
+	if len(es) != 0 {
+		return err
+	}
+	return r.ChownSelf(uid, gid)
+}
+
 func (a *Agent) applyConfig(ctx context.Context, cc *config.Config) error {
 	for _, w := range cc.WriteFiles {
-		if err := a.Root.WriteFile(w.Path, w.Data, fs.FileMode(w.Perm)); err != nil {
+		if err := a.writeFile(w.Path, w.Data, fs.FileMode(w.Perm)); err != nil {
 			return fmt.Errorf("file %s: %w", w.Path, err)
 		}
 	}

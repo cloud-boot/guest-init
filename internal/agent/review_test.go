@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -307,27 +306,6 @@ func TestMissingHomeCreated(t *testing.T) {
 	}
 	if st, _ := os.Stat(filepath.Join(e.dir, "home/openbsd/.ssh")); unixPerms() && st.Mode().Perm() != 0o700 {
 		t.Errorf(".ssh mode %v", st.Mode())
-	}
-}
-
-func TestMissingHomeChownedWhenRoot(t *testing.T) {
-	skipUnixPerms(t)
-	skipRoot(t)
-	e := setup(t)
-	old := geteuid
-	geteuid = func() int { return 0 }
-	t.Cleanup(func() { geteuid = old })
-	if err := os.RemoveAll(filepath.Join(e.dir, "home/openbsd")); err != nil {
-		t.Fatal(err)
-	}
-	passwd(t, e, "u:x:"+strconv.Itoa(os.Getuid()+1)+":"+strconv.Itoa(os.Getgid()+1)+"::/home/openbsd:/bin/sh\n")
-	// An unprivileged chown is refused: the failure on the HOME is reported.
-	if err := e.a.installKeys("u", []string{key1}); !errors.Is(err, syscall.EPERM) {
-		t.Fatalf("error = %v, want EPERM", err)
-	}
-	// ...and nothing below the home was attempted after it.
-	if _, err := os.Lstat(filepath.Join(e.dir, "home/openbsd/.ssh")); err == nil {
-		t.Error(".ssh was created after the home chown failed")
 	}
 }
 

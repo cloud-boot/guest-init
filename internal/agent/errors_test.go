@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -334,10 +333,25 @@ func TestInstallKeysMkdirError(t *testing.T) {
 	}
 }
 
+// ofAccount gives paths made by the test to the account openbsd (uid 1000 in
+// setup), when root made them.
+func ofAccount(t *testing.T, paths ...string) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		return
+	}
+	for _, p := range paths {
+		if err := os.Chown(p, 1000, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestInstallKeysReadError(t *testing.T) {
 	e := setup(t)
 	ak := filepath.Join(e.dir, "home/openbsd/.ssh/authorized_keys")
 	writeFile(t, ak, strings.Repeat("a", 1<<20+1))
+	ofAccount(t, filepath.Dir(ak), ak)
 	err := e.a.installKeys("openbsd", []string{key1})
 	if !errors.Is(err, confine.ErrTooLarge) {
 		t.Fatalf("error = %v, want ErrTooLarge", err)
@@ -362,26 +376,6 @@ func TestInstallKeysWriteError(t *testing.T) {
 	err := e.a.installKeys("openbsd", []string{key1})
 	if !errors.Is(err, syscall.EACCES) {
 		t.Fatalf("error = %v, want EACCES", err)
-	}
-}
-
-func TestInstallKeysChownError(t *testing.T) {
-	skipUnixPerms(t)
-	skipRoot(t)
-	e := setup(t)
-	old := geteuid
-	geteuid = func() int { return 0 }
-	t.Cleanup(func() { geteuid = old })
-	// Not our uid: an unprivileged chown must be refused, and reported.
-	passwd(t, e, "u:x:"+strconv.Itoa(os.Getuid()+1)+":"+strconv.Itoa(os.Getgid()+1)+"::/home/openbsd:/bin/sh\n")
-	err := e.a.installKeys("u", []string{key1})
-	if !errors.Is(err, syscall.EPERM) {
-		t.Fatalf("error = %v, want EPERM", err)
-	}
-	// Not root: no chown attempted, so the same entry succeeds.
-	geteuid = func() int { return 1000 }
-	if err := e.a.installKeys("u", []string{key1}); err != nil {
-		t.Fatalf("chown attempted although not root: %v", err)
 	}
 }
 

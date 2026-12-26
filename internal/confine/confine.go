@@ -24,6 +24,10 @@ var ErrSymlink = errors.New("confine: refusing to write through a symlink")
 // ErrTooLarge is returned when a read exceeds its cap.
 var ErrTooLarge = errors.New("confine: file exceeds the size cap")
 
+// afterTempWrite is a test seam: what the owner of the directory does once the
+// temporary file is written must not reach another file.
+var afterTempWrite func()
+
 // Root is a directory under which all operations are confined.
 type Root struct {
 	r   *os.Root
@@ -134,6 +138,52 @@ func (r *Root) ReadFile(p string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+// ReadVetted reads like ReadFile what vet accepts: vet and the test for a
+// regular file see the open descriptor, so what they accept is what is read.
+// flag is added to O_RDONLY.
+func (r *Root) ReadVetted(p string, max int64, flag int, vet func(fs.FileInfo) error) ([]byte, error) {
+	n, err := rel(p)
+	if err != nil {
+		return nil, err
+	}
+	f, err := r.r.OpenFile(n, os.O_RDONLY|flag, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("confine: %s is not a regular file", p)
+	}
+	if err := vet(fi); err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%w: %s (cap %d)", ErrTooLarge, p, max)
+	}
+	return b, nil
+}
+
+// Stat describes the directory the root holds open.
+func (r *Root) Stat() (fs.FileInfo, error) { return r.r.Stat(".") }
+
+// ChownSelf changes the ownership of the directory the root holds open.
+func (r *Root) ChownSelf(uid, gid int) error {
+	d, err := r.r.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Chown(uid, gid)
+}
+
 // ReadDir lists a directory.
 func (r *Root) ReadDir(p string) ([]fs.DirEntry, error) {
 	n, err := rel(p)
@@ -192,6 +242,13 @@ func (r *Root) Chown(p string, uid, gid int) error {
 // bytes go to a temporary sibling, then are renamed over the target. A target
 // that is a symlink or a directory is refused.
 func (r *Root) WriteFile(p string, data []byte, perm fs.FileMode) error {
+	return r.WriteFileOwned(p, data, perm, -1, -1)
+}
+
+// WriteFileOwned is WriteFile for a file of uid and gid (-1 keeps ours). Owner
+// and mode are set on the descriptor of the temporary file, before the rename:
+// by name they would reach whatever the owner of the directory puts there.
+func (r *Root) WriteFileOwned(p string, data []byte, perm fs.FileMode, uid, gid int) error {
 	n, err := rel(p)
 	if err != nil {
 		return err
@@ -221,13 +278,20 @@ func (r *Root) WriteFile(p string, data []byte, perm fs.FileMode) error {
 		return err
 	}
 	_, werr := f.Write(data)
-	cerr := f.Close()
-	if werr == nil {
-		werr = cerr
+	if afterTempWrite != nil {
+		afterTempWrite()
+	}
+	// The owner first: a change of owner clears the set-id bits.
+	if werr == nil && (uid >= 0 || gid >= 0) {
+		werr = f.Chown(uid, gid)
 	}
 	if werr == nil {
 		// OpenFile applies the umask; make the mode exact.
-		werr = r.r.Chmod(tmp, perm)
+		werr = f.Chmod(perm)
+	}
+	cerr := f.Close()
+	if werr == nil {
+		werr = cerr
 	}
 	if werr == nil {
 		werr = r.r.Rename(tmp, n)
