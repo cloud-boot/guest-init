@@ -160,3 +160,25 @@ func TestTakeoverByWriteFilesLink(t *testing.T) {
 		t.Errorf("TAKEN: the file was written into etc")
 	}
 }
+
+// Root's link /srv/www leads into the home, where the account replaces www by a
+// link to etc: neither a write_files entry nor a new home may land there.
+func TestTakeoverByLinkBehindARootLink(t *testing.T) {
+	m := realMachine(t)
+	if err := os.Mkdir(filepath.Join(m.dir, "srv"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../home/openbsd/www", filepath.Join(m.dir, "srv/www")); err != nil {
+		t.Fatal(err)
+	}
+	m.mustAsUser(t, "ln -s ../../etc "+m.home+"/www")
+	cc := &config.Config{}
+	cc.WriteFiles = []config.WriteFile{{Path: "/srv/www/evil", Data: []byte("x\n"), Perm: 0o644}}
+	t.Logf("applyConfig: %v", m.a.applyConfig(context.Background(), cc))
+	t.Logf("createHome: %v", m.a.createHome("/srv/www/evilhome", userID, userID))
+	for _, p := range []string{"etc/evil", "etc/evilhome"} {
+		if fi, err := os.Stat(filepath.Join(m.dir, p)); err == nil {
+			t.Errorf("TAKEN: %s was made, uid %d", p, fi.Sys().(*syscall.Stat_t).Uid)
+		}
+	}
+}

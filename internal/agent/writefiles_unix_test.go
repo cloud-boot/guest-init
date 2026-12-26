@@ -61,8 +61,8 @@ func TestWriteFilesRefusesASwappedDirectory(t *testing.T) {
 		}
 	}
 	swapped := false
-	beforeOpen = func() {
-		if swapped {
+	beforeOpen = func(p string) {
+		if swapped || p != "/home/openbsd/d" {
 			return
 		}
 		swapped = true

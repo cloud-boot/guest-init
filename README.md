@@ -291,16 +291,18 @@ bounded by it.
     (`~`, `~/.ssh`, `~/.ssh/authorized_keys`) may be a symlink. Run as root,
     the home and `.ssh` must belong to the account (an empty `.ssh` of root is
     taken over), and `authorized_keys` must be a regular file of the account
-    or of root with a single link; otherwise the user is refused. So an account
+    with a single link; otherwise the user is refused. So an account
     whose home is another's, such as `daemon` with `/root` on OpenBSD, gets no
     keys. A missing home is created, owned by the user and 0755, only when
     every directory above it belongs to root and is not writable by others.
     Owner and mode are set on the open descriptor, before the file takes its
     name: nothing is chowned or chmodded by path.
   - `file` blocks (`write_files`): the final component may not be a symlink.
-    Parent symlinks are followed, inside `--root`, only through directories that
-    root alone can write; from the first directory someone else can write, a
-    parent that is a symlink is refused.
+    The path is walked one component at a time. A parent symlink is followed,
+    inside `--root` (an absolute target starts there), only while every
+    directory passed so far, including those the previous links led through, is
+    one root alone can write; from the first directory someone else can write,
+    a parent that is a symlink is refused. More than 32 links are refused.
   - Other paths are fixed system paths.
 - Evaluating a document is bounded, because it is not covered by that
   argument: a `run` bomb comes after the host keys and the authorized keys and

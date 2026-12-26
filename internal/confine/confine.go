@@ -123,6 +123,15 @@ func (r *Root) Lstat(p string) (fs.FileInfo, error) {
 	return r.r.Lstat(n)
 }
 
+// Readlink is os.Readlink inside the root: the target as written, unresolved.
+func (r *Root) Readlink(p string) (string, error) {
+	n, err := rel(p)
+	if err != nil {
+		return "", err
+	}
+	return r.r.Readlink(n)
+}
+
 // ReadFile reads a regular file, refusing one larger than max bytes.
 func (r *Root) ReadFile(p string, max int64) ([]byte, error) {
 	n, err := rel(p)

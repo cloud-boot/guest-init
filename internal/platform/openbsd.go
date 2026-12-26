@@ -226,8 +226,10 @@ func verifyAccount(h Host, a Account) error {
 
 // editedMarker reports whether the line l was meant as a marker of the block.
 func editedMarker(l string) bool {
-	s, ok := strings.CutPrefix(strings.TrimSpace(l), "#")
-	s = strings.ToLower(strings.TrimSpace(s))
+	s := strings.TrimSpace(l)
+	ok := strings.HasPrefix(s, "#")
+	// However many # and blanks were typed, between the words too.
+	s = strings.Join(strings.Fields(strings.ToLower(strings.TrimLeft(s, "# \t"))), " ")
 	return ok && (strings.HasPrefix(s, "begin guest-init") || strings.HasPrefix(s, "end guest-init"))
 }
 

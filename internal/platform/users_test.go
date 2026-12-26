@@ -206,6 +206,9 @@ func TestDoasEditedMarker(t *testing.T) {
 		"begin no space": "#begin guest-init\n" + old,
 		"end reworded":   doasBegin + "\n" + old + "# END guest-init.\n" + own + doasEnd + "\n",
 		"end alone":      old + doasEnd + "\n",
+		"two blanks":     "# BEGIN  guest-init\n" + old,
+		"two hashes":     "## BEGIN guest-init\n" + old,
+		"spaced hashes":  "# #\tEND\tguest-init\n" + old,
 	} {
 		f := newHost(t)
 		f.put("etc/doas.conf", conf)

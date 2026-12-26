@@ -947,50 +947,87 @@ func (a *Agent) writeFile(p string, data []byte, perm fs.FileMode) error {
 	return d.WriteFile("/"+path.Base(c), data, perm)
 }
 
-// openDir opens the clean path dir, creating what is missing (0755). While
-// every directory passed is one only root can change, names are resolved as
-// usual. From the first that is not (refused outright when strict), each step
-// is taken from the directory already open and must be a directory itself, not
-// a symlink: the one looked at is the one opened.
+// maxLinks bounds the symlinks openDir expands on one path, loops included.
+const maxLinks = 32
+
+// openDir opens the clean path dir, creating what is missing (0755). Each step
+// is taken from the directory already open, and the one looked at is the one
+// opened. A symlink is followed only while every directory passed so far is one
+// only root can change: openDir expands it itself, so that what it leads through
+// is judged too. From the first directory someone else can change (refused
+// outright when strict), a symlink is refused. An absolute target starts again
+// at the root (--root); a target that climbs above it is refused.
 func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
-	cur, err := a.Root.Sub("/")
+	top, err := a.Root.Sub("/")
 	if err != nil {
 		return nil, err
 	}
-	walked, trusted := "/", true
-	for _, el := range append(strings.Split(strings.Trim(dir, "/"), "/"), "") {
+	// The directories from the root down to where the walk is, for "..".
+	open := []*confine.Root{top}
+	defer func() {
+		for _, r := range open {
+			r.Close()
+		}
+	}()
+	todo := strings.Split(dir, "/")
+	walked, trusted, links := "/", true, 0
+	for {
+		cur := open[len(open)-1]
 		if trusted {
 			err := onlyRootWrites(cur, walked)
 			if err != nil && strict {
-				cur.Close()
 				return nil, err
 			}
 			trusted = err == nil
 		}
-		if el == "" {
-			break
+		if len(todo) == 0 {
+			open = open[:len(open)-1]
+			return cur, nil
 		}
-		walked = path.Join(walked, el)
-		var next *confine.Root
-		if trusted {
-			if err = a.Root.MkdirAll(walked, 0o755); err == nil {
-				next, err = a.Root.Sub(walked)
+		el := todo[0]
+		todo = todo[1:]
+		switch el {
+		case "", ".":
+			continue
+		case "..":
+			if len(open) == 1 {
+				return nil, fmt.Errorf("%w: a link on %s leads outside the root", confine.ErrSymlink, dir)
 			}
-		} else {
-			next, err = subDir(cur, "/"+el, walked)
+			cur.Close()
+			open = open[:len(open)-1]
+			walked = path.Dir(walked)
+			continue
 		}
-		cur.Close()
+		p := path.Join(walked, el)
+		next, err := subDir(cur, "/"+el, p)
+		if err == nil {
+			open = append(open, next)
+			walked = p
+			continue
+		}
+		if !trusted || !errors.Is(err, confine.ErrSymlink) {
+			return nil, err
+		}
+		if links++; links > maxLinks {
+			return nil, fmt.Errorf("%w: more than %d links on %s", confine.ErrSymlink, maxLinks, dir)
+		}
+		target, err := cur.Readlink("/" + el)
 		if err != nil {
 			return nil, err
 		}
-		cur = next
+		if path.IsAbs(target) {
+			for _, r := range open[1:] {
+				r.Close()
+			}
+			open, walked = open[:1], "/"
+		}
+		todo = append(strings.Split(target, "/"), todo...)
 	}
-	return cur, nil
 }
 
 // beforeOpen is a test seam, called between the look at a directory and its
-// opening.
-var beforeOpen func()
+// opening, with the path of the directory.
+var beforeOpen func(p string)
 
 // subDir opens the directory name of r (p in messages), creating it if absent,
 // and refuses a symlink, including one put there while it is being opened.
@@ -1009,7 +1046,7 @@ func subDir(r *confine.Root, name, p string) (*confine.Root, error) {
 		return nil, fmt.Errorf("%w: %s", confine.ErrSymlink, p)
 	}
 	if beforeOpen != nil {
-		beforeOpen()
+		beforeOpen(p)
 	}
 	sub, err := r.Sub(name)
 	if err != nil {

@@ -44,6 +44,57 @@ func TestModeSetOnTheDescriptor(t *testing.T) {
 	}
 }
 
+// The same swap before the owner is set, with a hard link: a chown by name,
+// following links or not, would reach the other file.
+func TestOwnerSetOnTheDescriptor(t *testing.T) {
+	dir := t.TempDir()
+	r, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("v"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gid := func() int {
+		fi, err := os.Stat(victim)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return int(fi.Sys().(*syscall.Stat_t).Gid)
+	}
+	before, other := gid(), -1
+	gs, err := os.Getgroups()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range gs {
+		if g != before {
+			other = g
+		}
+	}
+	if other < 0 {
+		t.Skip("this user is in one group only")
+	}
+	tmp := filepath.Join(dir, ".f.guest-init.tmp")
+	afterTempWrite = func() {
+		if err := os.Remove(tmp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(victim, tmp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer func() { afterTempWrite = nil }()
+	if err := r.WriteFileOwned("/f", []byte("x"), 0o600, -1, other); err != nil {
+		t.Fatal(err)
+	}
+	if got := gid(); got != before {
+		t.Errorf("victim group became %d, was %d", got, before)
+	}
+}
+
 // WriteFileOwned gives the file its group; a refused chown leaves the target
 // and no temporary file.
 func TestWriteFileOwned(t *testing.T) {
