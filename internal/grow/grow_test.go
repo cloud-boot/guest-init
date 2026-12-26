@@ -277,6 +277,35 @@ func TestRAMDiskRoot(t *testing.T) {
 	}
 }
 
+func TestUnreadableMountLines(t *testing.T) {
+	for _, line := range []string{
+		"/dev/sd0a / type ffs (local)",
+		"/dev/sd0a on / (local)",
+		" on / type ffs (local)",
+		"/dev/sd0a on  type ffs (local)",
+		"/dev/sd0a on / type ffs",
+		"/dev/sd0a on / type ffs (local",
+		"/dev/sd0a on / type  (local)",
+	} {
+		if m, err := parseMounts([]byte(line + "\n")); err == nil || !strings.Contains(err.Error(), "unreadable line") {
+			t.Errorf("%q: %v, %v", line, m, err)
+		}
+	}
+}
+
+func TestUnreadableDisklabel(t *testing.T) {
+	good := labelOutput(newSize)
+	for _, c := range []struct{ out, say string }{
+		{good + "total sectors: 1\n", `repeated "total sectors"`},
+		{strings.Replace(good, "sectors/track: 63", "sectors/track: many", 1), `unreadable or repeated "sectors/track"`},
+		{strings.Replace(good, "bytes/sector: 512", "bytes/sector: 4096", 1), "4096-byte sectors are not supported"},
+	} {
+		if geo, err := parseDisklabel([]byte(c.out)); err == nil || !strings.Contains(err.Error(), c.say) {
+			t.Errorf("%+v, %v, want %q", geo, err, c.say)
+		}
+	}
+}
+
 func TestRefusals(t *testing.T) {
 	gptDisk := func() *disk {
 		d := layout()
@@ -291,6 +320,15 @@ func TestRefusals(t *testing.T) {
 	beyond := func() *disk {
 		d := layout()
 		binary.LittleEndian.PutUint32(d.data[0][446+3*16+12:], newSize)
+		return d
+	}
+	// Another MBR partition sits after the OpenBSD one, where it would grow.
+	followed := func() *disk {
+		d := layout()
+		e := d.data[0][446 : 446+16]
+		e[4] = 0x83
+		binary.LittleEndian.PutUint32(e[8:], oldSize)
+		binary.LittleEndian.PutUint32(e[12:], 2048)
 		return d
 	}
 	mounts := func(s string) func(*fake) {
@@ -318,6 +356,7 @@ func TestRefusals(t *testing.T) {
 		{name: "GPT", say: "GPT", disk: gptDisk},
 		{name: "two OpenBSD entries", say: "2 OpenBSD MBR partitions", disk: twoA6},
 		{name: "entry beyond disk", say: "exceeds device size", disk: beyond},
+		{name: "partition after OpenBSD", say: "gpt: ", disk: followed},
 		{name: "no label", say: "no label", disk: func() *disk { d := layout(); delete(d.data, areaStart+1); return d }},
 		{name: "swap last", say: "not 4.2BSD", disk: func() *disk {
 			return newDisk(part{0, areaStart, 1 << 19, 7}, part{1, swapStart, oldSize - swapStart, 1})
