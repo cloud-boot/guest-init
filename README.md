@@ -98,7 +98,9 @@ key. On OpenBSD:
   secondary groups at most 14.
 - An account that already exists keeps its uid, home, shell and password; only
   the missing secondary groups are added. No group is ever removed. An account
-  with uid 0 is refused.
+  with uid 0 is refused. The adoption is logged.
+- `useradd`, `usermod` and `doas` are run from `/usr/sbin` and `/usr/bin`,
+  whatever `PATH` says.
 - **`create = true` also acts on an account that already exists, system
   accounts included.** The groups listed are added to it,
   `doas = "nopass"` gives it root without a password, and the keys of the block
@@ -115,7 +117,9 @@ key. On OpenBSD:
   other line is kept. The last matching rule wins, so **this block overrides an
   earlier `deny` for the same user**. The new file is root:wheel 0600, checked
   with `doas -C` before it replaces the old one; a file writable by group or
-  others, or owned by someone else, is not rewritten.
+  others, or owned by someone else, is not rewritten. Nor is one whose markers
+  were edited by hand (blanks at the end of a marker apart): restore them or
+  remove the block.
 - The block is rewritten only when a document creates a user: it then holds
   exactly the users that ask for `nopass`.
 - Removing a `user` block takes effect at the next instance id only, and removes

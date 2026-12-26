@@ -28,6 +28,12 @@ var ErrTooLarge = errors.New("confine: file exceeds the size cap")
 // temporary file is written must not reach another file.
 var afterTempWrite func()
 
+// syncFile and syncDirOf are test seams over fsync(2).
+var (
+	syncFile  = (*os.File).Sync
+	syncDirOf = syncDir
+)
+
 // Root is a directory under which all operations are confined.
 type Root struct {
 	r   *os.Root
@@ -214,6 +220,35 @@ func (r *Root) Remove(p string) error {
 		return err
 	}
 	return r.r.Remove(n)
+}
+
+// Replace is Rename for a file that must survive a power cut whole: its bytes
+// are synced before it takes the name, the directory of newp after.
+func (r *Root) Replace(oldp, newp string) error {
+	o, err := rel(oldp)
+	if err != nil {
+		return err
+	}
+	n, err := rel(newp)
+	if err != nil {
+		return err
+	}
+	// Open for writing: Windows flushes no other handle.
+	f, err := r.r.OpenFile(o, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	err = syncFile(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.r.Rename(o, n); err != nil {
+		return err
+	}
+	return syncDirOf(r.r, path.Dir(n))
 }
 
 // Rename moves oldp to newp inside the root, replacing newp.

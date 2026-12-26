@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -74,14 +75,14 @@ func (f *fakeHost) get(p string) string {
 
 func (f *fakeHost) run(_ context.Context, name string, args ...string) error {
 	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
-	if name == f.fail {
+	if path.Base(name) == f.fail {
 		return errors.New("boom")
 	}
-	if name != "useradd" && name != "usermod" {
+	if name != "/usr/sbin/useradd" && name != "/usr/sbin/usermod" {
 		return nil
 	}
 	user := args[len(args)-1]
-	if name == "useradd" {
+	if name == "/usr/sbin/useradd" {
 		f.put("etc/passwd", f.get("etc/passwd")+user+":*:2000:2000::/home/"+user+":/bin/ksh\n")
 	}
 	if i := slices.Index(args, "-G"); i >= 0 && !f.silent {
@@ -99,8 +100,8 @@ func TestEnsureCreates(t *testing.T) {
 		a    Account
 		want string
 	}{
-		{Account{Name: "new"}, "useradd -m -p " + stars + " -- new"},
-		{Account{Name: "new", Groups: []string{"wheel", "operator"}, Shell: "/bin/sh"}, "useradd -m -p " + stars + " -G wheel,operator -s /bin/sh -- new"},
+		{Account{Name: "new"}, "/usr/sbin/useradd -m -p " + stars + " -- new"},
+		{Account{Name: "new", Groups: []string{"wheel", "operator"}, Shell: "/bin/sh"}, "/usr/sbin/useradd -m -p " + stars + " -G wheel,operator -s /bin/sh -- new"},
 	} {
 		f := newHost(t)
 		if err := OpenBSDUsers().Ensure(context.Background(), f.Host, c.a); err != nil {
@@ -177,11 +178,45 @@ func TestEnsureExisting(t *testing.T) {
 	if err := OpenBSDUsers().Ensure(context.Background(), f.Host, a); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"usermod -G wheel -- old"}; !slices.Equal(f.calls, want) {
+	if want := []string{"/usr/sbin/usermod -G wheel -- old"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
-	if len(f.logs) != 1 || !strings.Contains(f.logs[0], "which is kept") {
+	if len(f.logs) != 2 || !strings.Contains(f.logs[0], "which is kept") || !strings.Contains(f.logs[1], "old: the account already exists (uid ") {
 		t.Errorf("logs = %q", f.logs)
+	}
+	// Said too when there is nothing to change.
+	f.calls, f.logs = nil, nil
+	if err := OpenBSDUsers().Ensure(context.Background(), f.Host, Account{Name: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != 0 || len(f.logs) != 1 || !strings.Contains(f.logs[0], "adopted") {
+		t.Errorf("calls = %q, logs = %q", f.calls, f.logs)
+	}
+}
+
+// A marker edited by hand leaves the file alone, rather than the old rules in
+// force beside a new block; blanks at the end of a marker are tolerated.
+func TestDoasEditedMarker(t *testing.T) {
+	ctx := context.Background()
+	doas := OpenBSDUsers().Doas
+	old := `permit nopass "gone"` + "\n"
+	for name, conf := range map[string]string{
+		"begin reworded": "# BEGIN guest-init (mine)\n" + old + doasEnd + "\n",
+		"begin indented": "  " + doasBegin + "\n" + old + doasEnd + "\n",
+		"begin no space": "#begin guest-init\n" + old,
+		"end reworded":   doasBegin + "\n" + old + "# END guest-init.\n" + own + doasEnd + "\n",
+		"end alone":      old + doasEnd + "\n",
+	} {
+		f := newHost(t)
+		f.put("etc/doas.conf", conf)
+		if err := doas(ctx, f.Host, []string{"alice"}); err == nil || !strings.Contains(err.Error(), "guest-init") || f.get("etc/doas.conf") != conf || len(f.calls) != 0 {
+			t.Errorf("%s: err = %v, conf = %q", name, err, f.get("etc/doas.conf"))
+		}
+	}
+	f := newHost(t)
+	f.put("etc/doas.conf", own+doasBegin+" \r\n"+old+doasEnd+"\t\r\n")
+	if err := doas(ctx, f.Host, []string{"alice"}); err != nil || f.get("etc/doas.conf") != own+block("alice") {
+		t.Errorf("trailing blanks: %v %q", err, f.get("etc/doas.conf"))
 	}
 }
 
@@ -245,7 +280,7 @@ func TestDoas(t *testing.T) {
 	if got := f.get("etc/doas.conf"); got != block("alice", "bob") {
 		t.Errorf("new file = %q", got)
 	}
-	if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "doas -C ") || !strings.HasSuffix(f.calls[0], "doas.conf.guest-init") {
+	if len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], "/usr/bin/doas -C ") || !strings.HasSuffix(f.calls[0], "doas.conf.guest-init") {
 		t.Errorf("calls = %q", f.calls)
 	}
 
