@@ -117,6 +117,10 @@ key. On OpenBSD:
   others, or owned by someone else, is not rewritten.
 - The block is rewritten only when a document creates a user: it then holds
   exactly the users that ask for `nopass`.
+- Removing a `user` block takes effect at the next instance id only, and removes
+  nothing but the `doas` rule: the account and its keys stay. If the new
+  document creates no user at all, the managed block is not rewritten, so its
+  `nopass` rules stay too.
 - Under `--root DIR` no command runs, so no account is created and the keys of
   an account that would have been are not installed.
 - The step is retried at the next boot until it succeeds. The `file` and `run`
