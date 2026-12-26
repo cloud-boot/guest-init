@@ -1,0 +1,2 @@
+go test fuzz v1
+string("/dev/sd1a on /a on /b type ffs (local)\nserver:/x on /data type nfs\n")

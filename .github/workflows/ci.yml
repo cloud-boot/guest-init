@@ -85,6 +85,7 @@ jobs:
           go test -c -o bin/config.test ./internal/config
           go test -c -o bin/agent.test ./internal/agent
           go test -c -o bin/guest-init.test ./cmd/guest-init
+          go test -c -o bin/volume.test ./internal/volume
       - name: start the OpenBSD VM
         uses: cross-platform-actions/action@v1.9.0
         with:
@@ -98,6 +99,14 @@ jobs:
           (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
           (cd internal/agent && ../../bin/agent.test -test.count=1)
           (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+          (cd internal/volume && ../../bin/volume.test -test.count=1)
+      # The real disklabel(8), newfs(8), growfs(8) and mount(8) on vnd(4) disks:
+      # first format, second boot, growth with the data kept, and the refusal of
+      # a disk that is not blank. vnd is not virtio: how a real attached volume
+      # appears is not proven here.
+      - name: data volumes on vnd disks
+        run: |
+          cd internal/volume && sudo ../../bin/volume.test -test.run=VND -test.count=1 -test.v -vnd
       # The rc.d script is what starts the agent at boot, and no Go test runs
       # it: install it with a stub in place of the agent, start it through
       # rcctl(8) and the VM's own rc.subr(8), and check the stub was run with
