@@ -700,6 +700,16 @@ func TestDryRun(t *testing.T) {
 	untouched(t, d, f, o, &out, "needs --disk")
 }
 
+// A dry run does not promise a growth that growfs would not make.
+func TestDryRunGainLostToCylinderGroups(t *testing.T) {
+	d, f := layout(), newFake()
+	d.sectors = oldSize + MinGain
+	var out bytes.Buffer
+	o := options(d, f, &out)
+	o.Disk, o.DryRunSectors = "sd0", d.sectors
+	untouched(t, d, f, o, &out, "nothing to grow")
+}
+
 func TestOpenFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "img")
 	data := make([]byte, 4*sectorSize)

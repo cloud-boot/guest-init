@@ -239,26 +239,28 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 			return nil, refuse("%s: nothing to grow", p.disk)
 		}
 	}
-	// A dry run changes nothing, so it does not care how the partition is mounted.
-	if !dry {
-		switch {
-		case found != 1:
-			return nil, refuse("%s, the last partition, is mounted %d times, not once", p.part, found)
-		case p.mount.point == "/":
-			return nil, refuse("%s is the root filesystem, which cannot be grown while running", p.part)
-		case p.mount.fstype != "ffs":
-			return nil, refuse("%s is mounted as %s, not ffs", p.part, p.mount.fstype)
-		}
-	}
-	// The label has room, but growfs(8) stops at a whole cylinder group.
-	if p.gain < MinGain {
+	// The label may have room while the filesystem has none worth taking:
+	// growfs(8) stops at a whole cylinder group. A dry run changes nothing, so
+	// it does not care how the partition is mounted.
+	if dry && p.gain < MinGain {
 		return nil, refuse("%s: nothing to grow", p.disk)
 	}
 	if dry {
 		return p, nil
 	}
+	switch {
+	case found != 1:
+		return nil, refuse("%s, the last partition, is mounted %d times, not once", p.part, found)
+	case p.mount.point == "/":
+		return nil, refuse("%s is the root filesystem, which cannot be grown while running", p.part)
+	case p.mount.fstype != "ffs":
+		return nil, refuse("%s is mounted as %s, not ffs", p.part, p.mount.fstype)
+	}
 	if p.mountOpts, err = mountOptions(p.mount.flags); err != nil {
 		return nil, err
+	}
+	if p.gain < MinGain {
+		return nil, refuse("%s: nothing to grow", p.disk)
 	}
 	return p, nil
 }
