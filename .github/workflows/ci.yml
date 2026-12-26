@@ -85,6 +85,7 @@ jobs:
           go test -c -o bin/config.test ./internal/config
           go test -c -o bin/agent.test ./internal/agent
           go test -c -o bin/guest-init.test ./cmd/guest-init
+          go test -c -o bin/grow.test ./internal/grow
       - name: start the OpenBSD VM
         uses: cross-platform-actions/action@v1.9.0
         with:
@@ -98,6 +99,11 @@ jobs:
           (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
           (cd internal/agent && ../../bin/agent.test -test.count=1)
           (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+          (cd internal/grow && ../../bin/grow.test -test.count=1)
+      # disk grow against the real fdisk(8), disklabel(8) and growfs(8), on a
+      # file-backed vnd(4) disk: never on the VM's own.
+      - name: disk grow on a vnd disk
+        run: cd internal/grow && sudo ../../bin/grow.test -test.count=1 -test.v -test.run TestVnd -vnd
       # The rc.d script is what starts the agent at boot, and no Go test runs
       # it: install it with a stub in place of the agent, start it through
       # rcctl(8) and the VM's own rc.subr(8), and check the stub was run with

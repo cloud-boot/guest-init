@@ -53,7 +53,7 @@ func RootCmd() *cobra.Command {
 		Args:         cobra.NoArgs,
 		RunE:         func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 	}
-	root.AddCommand(runCmd(), &cobra.Command{
+	root.AddCommand(runCmd(), diskCmd(), &cobra.Command{
 		// The evaluator child of a #guest-init document (see internal/config):
 		// the envelope on stdin, the result on stdout, under kernel limits.
 		Use:    config.ChildArg,

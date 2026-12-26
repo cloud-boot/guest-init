@@ -10,7 +10,7 @@ That is the goal; support is not equal yet. Today, on OpenStack:
 
 | System       | Status    | What the code does today |
 |--------------|-----------|--------------------------|
-| OpenBSD      | supported | all the steps below, an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
+| OpenBSD      | supported | all the steps below, [disk growth](#growing-the-disk-openbsd) of the last partition, an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
 | Ubuntu       | partial   | hostname, host keys, `authorized_keys`, user data; **no `sshd` restart** (the step fails at every boot and `sshd` is not told about the new keys), no systemd unit, default user `root`; unit tests run on `ubuntu-latest`, no boot test |
 | Alpine Linux | partial   | the same Linux code as Ubuntu; **no `sshd` restart**, no OpenRC script, no CI lane on Alpine, not tested |
 | Windows      | targeted  | builds, unit tests run on `windows-latest`; hostname, `authorized_keys` and `sshd` restart are not implemented (see [Platforms](#platforms)) |
@@ -20,6 +20,7 @@ installation are not implemented on any system.
 
 ```
 guest-init run [flags]     read the datasource, apply it once per instance
+guest-init disk grow       grow the last partition to a larger disk (OpenBSD)
 guest-init version
 ```
 
@@ -283,7 +284,8 @@ bounded by it.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
-  `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
+  `FuzzOpenImage`, `FuzzParseMounts`, `FuzzParseDisklabel`) with the corpus
+  committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.
@@ -320,6 +322,75 @@ recipe, copy the binary to `/usr/local/sbin/guest-init`, the script to
 `/etc/ssh/ssh_host_*` and `/var/lib/guest-init` from the image so every
 instance generates its own keys and runs once.
 
+## Growing the disk (OpenBSD)
+
+An installed image (qcow2) booted on a larger virtual disk keeps its old size.
+The command is meant for such images, enlarged by the cloud when an instance is
+created or resized. A RAM disk system (`bsd.rd`) has no system disk: there it
+does nothing.
+
+`guest-init disk grow` gives the space to **the partition that ends last, and
+only to that one**: it enlarges the OpenBSD MBR partition and the disklabel,
+then the filesystem with growfs(8). With the automatic layout of an obimage
+image that partition is `/home`. **`/` does not grow** when swap or another
+partition follows it, and it never grows even when it is last: growfs(8) needs
+the filesystem unmounted.
+
+Call it from `/etc/rc.securelevel`, which `/etc/rc` runs after the filesystems
+are mounted and before the securelevel is raised. guest-init does not edit any
+`rc` file; create the file if it does not exist:
+
+```sh
+# /etc/rc.securelevel
+/usr/local/sbin/guest-init disk grow
+```
+
+One log line says what happened. Nothing is changed, and the exit status is 0,
+when there is less than 64 MiB to gain, when the last partition is swap, `/`, not
+a mounted 4.2BSD filesystem or busy, when the disk is GPT, when `/` is a RAM disk
+(`bsd.rd`), or when anything read is not what was expected. Data volumes are
+never picked: the disk is the one that holds `/`, unless `--disk` names another.
+
+The steps are: unmount, `fsck_ffs -p`, write the MBR entry and the label (no
+start offset and no byte of boot code changes), `disklabel -c`, `growfs`,
+`fsck_ffs -p`, mount with the same options. A failure after the unmount still
+tries to mount, prints `DISK GROW FAILED` and exits with status 1; `/etc/rc`
+goes on booting. Nothing is ever shrunk or created anew.
+
+There is no once-per-instance marker: the 64 MiB threshold makes the next boot a
+no-op, and a later enlargement of the disk is taken too.
+
+Whether there is something to do is read from the FFS superblock, not from the
+label, so a run that stopped after writing the label is finished by the next one.
+growfs(8) on OpenBSD grows to a whole number of cylinder groups only, so up to one
+group at the end of the partition stays unused.
+
+When the partition is neither mounted nor clean, which an interrupted growfs(8)
+can leave behind, nothing is changed, `DISK GROW FAILED` is printed with the exit
+status 1 and the commands to run by hand. An interruption in the middle of
+growfs(8) itself is not tested: if the boot-time fsck repairs and mounts such a
+filesystem and its superblock already has the new size, later runs see nothing to
+grow.
+
+An MBR cannot describe more than 2 TiB: on a larger disk the growth stops there
+and the log says so. Only 512-byte sectors are supported.
+
+What was run: the CI test grows a `vnd(4)` disk; by hand, an OpenBSD 8.0/amd64
+qcow2 image with the automatic layout was enlarged from 20 to 24 GiB under
+QEMU, and `/etc/rc.securelevel` grew `/home` at boot (securelevel 0), keeping a
+100 MB file intact. The next boot changed nothing, and `fsck_ffs -f -n` then
+found every filesystem clean.
+
+**Untested**: a resize by a real cloud hypervisor, a `growfs` interrupted
+midway, and a disk of more than 2 TiB on a real kernel.
+
+The superblock parser and the parsers of mount(8) and disklabel(8) output are
+fuzzed.
+
+`--disk sd0` names the disk. `--root DIR` (other than `/`) is a dry run on the
+image `DIR/dev/r<disk>c`: `--disk` is required, nothing is written and no program
+runs.
+
 ## Flags (`run`)
 
 `--root` (default `/`), `--user`, `--datasource`, `--metadata-url`,
@@ -348,7 +419,8 @@ Service and raw-device support are later steps.
 
 ## Roadmap
 
-Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
+Not in v0: disk growth on GPT disks, of `/`, or on other systems than OpenBSD,
+data volumes, network configuration beyond DHCP, EC2 and NoCloud
 datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
 files), the Windows implementation, user creation.
 
