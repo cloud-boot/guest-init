@@ -45,6 +45,13 @@ func TestDiskGrow(t *testing.T) {
 
 	check("grow", "disk")
 
+	oldAbs := absPath
+	absPath = func(string) (string, error) { return "", errors.New("no working directory") }
+	if out, err := run("disk", "grow"); err == nil || !strings.Contains(err.Error(), "no working directory") {
+		t.Errorf("unresolvable --root: %q, %v", out, err)
+	}
+	absPath = oldAbs
+
 	goos = "linux"
 	check("not supported on linux", "disk", "grow")
 	if len(ran) != 0 {
