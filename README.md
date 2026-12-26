@@ -325,6 +325,10 @@ instance generates its own keys and runs once.
 ## Growing the disk (OpenBSD)
 
 An installed image (qcow2) booted on a larger virtual disk keeps its old size.
+The command is meant for such images, enlarged by the cloud when an instance is
+created or resized. A RAM disk system (`bsd.rd`) has no system disk: there it
+does nothing.
+
 `guest-init disk grow` gives the space to **the partition that ends last, and
 only to that one**: it enlarges the OpenBSD MBR partition and the disklabel,
 then the filesystem with growfs(8). With the automatic layout of an obimage
@@ -370,6 +374,15 @@ grow.
 
 An MBR cannot describe more than 2 TiB: on a larger disk the growth stops there
 and the log says so. Only 512-byte sectors are supported.
+
+What was run: the CI test grows a `vnd(4)` disk; by hand, an OpenBSD 8.0/amd64
+qcow2 image with the automatic layout was enlarged from 20 to 24 GiB under
+QEMU, and `/etc/rc.securelevel` grew `/home` at boot (securelevel 0), keeping a
+100 MB file intact. The next boot changed nothing, and `fsck_ffs -f -n` then
+found every filesystem clean.
+
+**Untested**: a resize by a real cloud hypervisor, a `growfs` interrupted
+midway, and a disk of more than 2 TiB on a real kernel.
 
 The superblock parser and the parsers of mount(8) and disklabel(8) output are
 fuzzed.
