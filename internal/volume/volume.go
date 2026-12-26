@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -58,6 +59,8 @@ type Manager struct {
 
 	// chown is a seam, nil for os.Lchown.
 	chown func(name string, uid, gid int) error
+	// writeFile is a seam, nil for os.WriteFile.
+	writeFile func(name string, data []byte, perm fs.FileMode) error
 }
 
 func (m *Manager) prefix() string {
@@ -268,16 +271,22 @@ func (m *Manager) format(ctx context.Context, v schema.Volume, d Disk) (Disk, er
 	}
 	// -R gives the disk a new DUID, which a disk without one loses nothing by;
 	// it is used here only. The pack name is what a later boot finds it by.
-	f, err := os.CreateTemp("", "guest-init-label-*")
+	dir, err := os.MkdirTemp("", "guest-init-label-*")
 	if err != nil {
 		return d, err
 	}
-	defer os.Remove(f.Name())
-	_, err = fmt.Fprintf(f, "label: %s\n  a: %d %d 4.2BSD 0\n", v.Name, d.Sectors-firstSector, firstSector)
-	if err := errors.Join(err, f.Close()); err != nil {
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "label")
+	write := m.writeFile
+	if write == nil {
+		write = os.WriteFile
+	}
+	label := fmt.Sprintf("label: %s\n  a: %d %d 4.2BSD 0\n", v.Name, d.Sectors-firstSector, firstSector)
+	// A label cut short must never reach disklabel.
+	if err := write(file, []byte(label), 0o600); err != nil {
 		return d, err
 	}
-	if _, err := m.run(ctx, quick, "", disklabelCmd, "-R", d.Name, f.Name()); err != nil {
+	if _, err := m.run(ctx, quick, "", disklabelCmd, "-R", d.Name, file); err != nil {
 		return d, err
 	}
 	n, err := m.label(ctx, d.Name)
@@ -376,10 +385,9 @@ func (m *Manager) mountpoint(p string) error {
 		cur = path.Join(cur, name)
 		fi, err := os.Lstat(m.Root + cur)
 		if errors.Is(err, fs.ErrNotExist) {
-			if err := os.Mkdir(m.Root+cur, 0o755); err != nil {
-				return err
+			if err = os.Mkdir(m.Root+cur, 0o755); err == nil {
+				fi, err = os.Lstat(m.Root + cur)
 			}
-			fi, err = os.Lstat(m.Root + cur)
 		}
 		if err != nil {
 			return err

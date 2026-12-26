@@ -46,7 +46,25 @@ func TestParseLabel(t *testing.T) {
 		{"  a:             1984               64  4.2BSD   2048 16384     1 # /data", "  a: 1"},
 	} {
 		if _, err := parseLabel("sd1", strings.Replace(sampleLabel, bad[0], bad[1], 1)); err == nil {
-			t.Errorf("%q accepted", bad[1])
+			t.Fatalf("%q accepted", bad[1])
+		}
+	}
+	// A number that does not parse is reported as such, not as a later check.
+	for _, key := range []string{"bytes/sector", "total sectors"} {
+		_, err := parseLabel("sd1", strings.Replace(sampleLabel, key+": ", key+": x", 1))
+		if err == nil || !strings.Contains(err.Error(), "sd1: "+key+": ") {
+			t.Fatal(key, err)
+		}
+	}
+}
+
+func TestIsDUID(t *testing.T) {
+	if !isDUID("0123456789abcdef") {
+		t.Fatal("a duid refused")
+	}
+	for _, bad := range []string{"", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg", "0123456789abcdeF", "0123456789abcde/", "0123456789abcde:", "0123456789abcde`"} {
+		if isDUID(bad) {
+			t.Fatalf("%q is a duid", bad)
 		}
 	}
 }
@@ -76,9 +94,10 @@ func TestParseMounts(t *testing.T) {
 	if !ms[0].uses(Disk{Name: "sd1"}) || !ms[0].uses(Disk{Name: "x", DUID: "0123456789abcdef"}) || ms[0].uses(Disk{Name: "sd"}) || ms[1].uses(Disk{Name: "sd1"}) {
 		t.Fatal("uses")
 	}
-	for _, bad := range []string{"x", "a on b", " on / type ffs"} {
+	// The empty origin comes first: it is the case that parses without a panic.
+	for _, bad := range []string{" on / type ffs", "x", "a on b"} {
 		if _, err := parseMounts(bad); err == nil {
-			t.Errorf("%q accepted", bad)
+			t.Fatalf("%q accepted", bad)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -626,6 +627,149 @@ func TestCommandFailures(t *testing.T) {
 		if err == nil || failed == nil || f.ran("mount -t") {
 			t.Fatal(cmd, err, f.calls)
 		}
+	}
+}
+
+// failing answers like f, except that the nth command starting with prefix
+// fails after having printed its usual output.
+func failing(f *fake, prefix string, nth int) Exec {
+	seen := 0
+	return execFunc(func(ctx context.Context, stdin, path string, args ...string) (string, error) {
+		out, err := f.Run(ctx, stdin, path, args...)
+		if strings.HasPrefix(f.calls[len(f.calls)-1]+" ", prefix+" ") {
+			if seen++; seen == nth {
+				return out, errors.New("boom")
+			}
+		}
+		return out, err
+	})
+}
+
+// Each failed command is reported as itself, and nothing that depends on it
+// runs.
+func TestEveryCommandFailureStops(t *testing.T) {
+	grown := func(d *fakeDisk) { d.sectors = 4 * sectors }
+	for _, tc := range []struct {
+		name, prefix string
+		nth          int
+		disk         *fakeDisk
+		change       func(*fakeDisk)
+		never        string
+	}{
+		{"label after writing it", "disklabel sd1", 2, blankDisk(), nil, "newfs"},
+		{"writing the label", "disklabel -R", 1, blankDisk(), nil, "newfs"},
+		{"editing the label", "disklabel -E", 1, dataDisk(), grown, "growfs"},
+		{"label after editing it", "disklabel sd1", 2, dataDisk(), grown, "growfs"},
+		{"fsck after growth", "fsck_ffs", 3, dataDisk(), grown, "mount -t"},
+		{"mounting", "mount -t", 1, dataDisk(), nil, ""},
+		// "mount" counts "mount -t" too: the third is the second listing.
+		{"mount table after mounting", "mount", 3, dataDisk(), nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, v := newFake(t), vol()
+			v.Grow = true
+			if tc.change != nil {
+				tc.change(tc.disk)
+			}
+			f.add("sd1", tc.disk)
+			m := f.manager()
+			m.Exec = failing(f, tc.prefix, tc.nth)
+			failed, err := m.Apply(context.Background(), []schema.Volume{v})
+			// A growth that fails leaves a sound filesystem, which is mounted.
+			mounted := tc.never == "growfs"
+			if err == nil || !strings.Contains(err.Error(), "boom") || (failed == nil) != mounted {
+				t.Fatal(failed, err, f.calls)
+			}
+			if tc.never != "" && f.ran(tc.never) {
+				t.Fatalf("%q ran: %q", tc.never, f.calls)
+			}
+		})
+	}
+}
+
+func TestLabelCommandFailureIsNotParsed(t *testing.T) {
+	f := newFake(t)
+	f.add("sd1", dataDisk())
+	m := f.manager()
+	m.Exec = failing(f, "disklabel", 1)
+	if _, err := m.label(context.Background(), "sd1"); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatal(err)
+	}
+}
+
+func TestBadDiskNames(t *testing.T) {
+	f := newFake(t)
+	f.names = append(f.names, "sd1:zz")
+	f.disks["sd1:zz"] = &fakeDisk{}
+	refused(t, f, vol(), "hw.disknames: bad entry")
+}
+
+func TestDiskTooSmall(t *testing.T) {
+	f, v := newFake(t), vol()
+	f.add("sd1", &fakeDisk{sectors: firstSector})
+	v.Size = firstSector * 512
+	refused(t, f, v, "too small")
+}
+
+func TestZeroStops(t *testing.T) {
+	f := newFake(t)
+	f.add("sd1", blankDisk())
+	m := f.manager()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := m.zero(ctx, "/dev/rsd1c", volSize); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	// An open that fails for another reason than a missing node.
+	err := m.zero(context.Background(), "/dev/rsd1c/x", 1)
+	if err == nil || errors.Is(err, fs.ErrNotExist) || strings.Contains(err.Error(), "read at byte") {
+		t.Fatal(err)
+	}
+}
+
+func TestLabelFileFailures(t *testing.T) {
+	t.Run("no temporary directory", func(t *testing.T) {
+		f := newFake(t)
+		f.add("sd1", blankDisk())
+		t.Chdir(t.TempDir())
+		t.Setenv("TMPDIR", filepath.Join(f.root, "nowhere"))
+		refused(t, f, vol(), "nowhere")
+	})
+	t.Run("label cut short", func(t *testing.T) {
+		f := newFake(t)
+		f.add("sd1", blankDisk())
+		m := f.manager()
+		m.writeFile = func(name string, data []byte, perm fs.FileMode) error {
+			return errors.Join(os.WriteFile(name, data[:1], perm), errors.New("boom"))
+		}
+		_, err := m.Apply(context.Background(), []schema.Volume{vol()})
+		if err == nil || !strings.Contains(err.Error(), "boom") || f.wrote() {
+			t.Fatal(err, f.calls)
+		}
+	})
+}
+
+func TestMountPointErrors(t *testing.T) {
+	m := newFake(t).manager()
+	if err := m.mountpoint("/" + strings.Repeat("x", 300)); err == nil {
+		t.Fatal("name too long accepted")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root is not stopped by permissions")
+	}
+	closed := filepath.Join(m.Root, "srv")
+	if err := os.Mkdir(closed, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.mountpoint("/srv/data"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatal("mkdir:", err)
+	}
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(closed, 0o755) })
+	if err := m.mountpoint("/srv"); !errors.Is(err, fs.ErrPermission) {
+		t.Fatal("readdir:", err)
 	}
 }
 
