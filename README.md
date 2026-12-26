@@ -230,7 +230,7 @@ the instance.
 ```hcl
 #guest-init
 volume "data" {
-  size   = "100GiB"      # exact size of the disk, for first contact
+  size   = "100G"        # exact size of the disk (1G = 1024³ bytes)
   mount  = "/data"
   format = true          # default false
   grow   = true
@@ -253,11 +253,30 @@ The rules, all of which refuse and never guess:
   newfs(8). Later boots find the disk by that name (or by `duid`) and only
   check and mount it. A boot interrupted between the two steps is resumed only
   if partition `a` is the only one and still entirely zero.
+- A boot interrupted **during** newfs(8) is not resumed: partition `a` holds
+  data by then, so the volume is refused at every boot. If it is certain that
+  this was the first format and the disk never held anything else, run
+  `newfs /dev/rsdNa` by hand (it destroys what is there).
+- One attached disk whose disklabel(8) output guest-init cannot read stops
+  every first format, since it may be the disk asked for. The log names it
+  (`not considered`): detach it, or repair its label, and reboot. Volumes that
+  already have a label are still mounted.
 - A labelled disk is never formatted: a filesystem that fsck_ffs(8) rejects is
   left as it is.
 - `grow = true` extends partition `a` (the DUID is kept) and runs growfs(8)
   before mounting. vioblk(4) reads the size of a disk when it attaches: after
   growing a volume, reboot or re-attach it.
+- Before the label is extended, everything from the end of `a` to the end of
+  the disk is read and must be zero: a label with one partition does not say the
+  rest is free (the kernel leaves GPT partitions of a type it does not know out
+  of it). Data, a read error or a read still running after 30 minutes leaves the
+  volume at its old size, mounted, and reports it. A volume whose added space is
+  too large or slow to read in that time is grown by hand. A label extended by
+  something else than guest-init is not checked: growfs(8) takes what `a` covers
+  beyond the filesystem to be free.
+- growfs(8) has no time limit once started, because killing it can leave the
+  filesystem damaged. The price is that the boot waits for it, however long it
+  takes.
 - Volumes are mounted by DUID with `rw,nodev,nosuid,noexec`. Every directory
   above the mount point must be a real directory (no symbolic link) owned by
   root and not writable by others; the mount point itself must be empty.

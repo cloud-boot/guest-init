@@ -338,6 +338,14 @@ func (m *Manager) check(ctx context.Context, v schema.Volume, d Disk) error {
 // grow extends partition "a" and its filesystem to the end of the disk. The
 // label is edited with disklabel -E, which keeps the DUID. growfs runs even
 // when the label already reaches the end: a boot may have stopped between both.
+//
+// The space is read before the label is edited (freeTail), so a label this
+// function extended covers space that was found free, and growfs does not read
+// it again. That does not hold for a label something else extended: what its
+// partition "a" covers beyond the filesystem is taken to be free.
+//
+// growfs rewrites a filesystem that holds data and cannot be resumed, so once
+// started it has no deadline and is not cancelled: the boot waits for it.
 func (m *Manager) grow(ctx context.Context, d Disk) error {
 	a, _ := d.part('a')
 	if len(d.Parts) != 1 {
@@ -345,6 +353,9 @@ func (m *Manager) grow(ctx context.Context, d Disk) error {
 	}
 	slack := uint64(growSlack) / d.SectorSize
 	if d.Sectors-a.Offset-a.Size > slack {
+		if err := m.freeTail(ctx, d, a, slow); err != nil {
+			return err
+		}
 		m.logf("volume: growing partition %sa", d.Name)
 		// b: the boundaries of the label stay at the old size of the disk until
 		// they are set again. c a: change the size of "a" to the maximum.
@@ -360,7 +371,10 @@ func (m *Manager) grow(ctx context.Context, d Disk) error {
 			return fmt.Errorf("%s: partition \"a\" was not extended", d.Name)
 		}
 	}
-	_, err := m.run(ctx, slow, "", growfsCmd, "-y", m.raw(d, 'a'))
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := m.Exec.Run(context.WithoutCancel(ctx), "", growfsCmd, "-y", m.raw(d, 'a'))
 	if err != nil {
 		var ce *CommandError
 		if errors.As(err, &ce) && strings.Contains(ce.Output, "we are not growing") {

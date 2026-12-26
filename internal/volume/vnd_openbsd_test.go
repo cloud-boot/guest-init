@@ -131,6 +131,52 @@ func TestVND(t *testing.T) {
 	}
 	apply("after growth")
 
+	// The disk grows again, but the space added holds a byte of data.
+	before2, err := m.label(ctx, "vnd0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detach()
+	poke := func(b byte) {
+		t.Helper()
+		f, err := os.OpenFile(img, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, werr := f.WriteAt([]byte{b}, 3*size-1)
+		if err := errors.Join(werr, f.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Truncate(img, 3*size); err != nil {
+		t.Fatal(err)
+	}
+	poke(1)
+	attach(img)
+	failed, err := m.Apply(ctx, []schema.Volume{v})
+	if !errors.Is(err, errNotBlank) || len(failed) != 0 {
+		t.Fatalf("data after \"a\": not mounted %v: %v", failed, err)
+	}
+	t.Logf("refused: %v", err)
+	held, err := m.label(ctx, "vnd0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	was, _ := before2.part('a')
+	is, _ := held.part('a')
+	if held.Sectors <= before2.Sectors || was != is {
+		t.Fatalf("the label was edited: %+v, was %+v", held, before2)
+	}
+	kept("data after a")
+	// The same space, zero again, is taken.
+	detach()
+	poke(0)
+	attach(img)
+	if d := apply("growth once the tail is zero"); d.Parts[0].Size <= was.Size {
+		t.Fatalf("not extended: %+v", d)
+	}
+	kept("growth once the tail is zero")
+
 	// A disk of the expected size with one byte of data in the middle.
 	detach()
 	other := filepath.Join(t.TempDir(), "other.img")

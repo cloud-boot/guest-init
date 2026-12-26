@@ -488,6 +488,7 @@ func TestGrow(t *testing.T) {
 		f := newFake(t)
 		d := f.add("sd1", dataDisk())
 		d.sectors = 4 * sectors
+		f.device("sd1", 'c', 4*volSize, -1)
 		v := vol()
 		v.Grow = true
 		return f, d, v
