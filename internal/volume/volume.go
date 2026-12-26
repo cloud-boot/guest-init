@@ -385,9 +385,10 @@ func (m *Manager) mountpoint(p string) error {
 		cur = path.Join(cur, name)
 		fi, err := os.Lstat(m.Root + cur)
 		if errors.Is(err, fs.ErrNotExist) {
-			if err = os.Mkdir(m.Root+cur, 0o755); err == nil {
-				fi, err = os.Lstat(m.Root + cur)
+			if err := os.Mkdir(m.Root+cur, 0o755); err != nil {
+				return err
 			}
+			fi, err = os.Lstat(m.Root + cur)
 		}
 		if err != nil {
 			return err
