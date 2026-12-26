@@ -955,8 +955,8 @@ const maxLinks = 32
 // opened. A symlink is followed only while every directory passed so far is one
 // only root can change: openDir expands it itself, so that what it leads through
 // is judged too. From the first directory someone else can change (refused
-// outright when strict), a symlink is refused. An absolute target starts again
-// at the root (--root); a target that climbs above it is refused.
+// outright when strict), a symlink is refused. So is a target outside the root
+// (--root), absolute or climbing above it.
 func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
 	top, err := a.Root.Sub("/")
 	if err != nil {
@@ -1016,6 +1016,13 @@ func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
 			return nil, err
 		}
 		if path.IsAbs(target) {
+			// A path of the system: followed only if it lies in the root. Not
+			// cleaned: a ".." after a link is not the link's neighbour.
+			rest, in := strings.CutPrefix(target+"/", strings.TrimRight(a.Root.Dir(), "/")+"/")
+			if !in {
+				return nil, fmt.Errorf("%w: a link on %s leads outside the root", confine.ErrSymlink, dir)
+			}
+			target = rest
 			for _, r := range open[1:] {
 				r.Close()
 			}

@@ -58,7 +58,10 @@ func TestRootLinksStillFollowed(t *testing.T) {
 	for _, d := range []string{"run", "var", "usr", "usr/home"} {
 		reportOwner(t, 0, filepath.Join(e.dir, d))
 	}
-	links(t, e, "var/run", "../run", "var/abs", "/run", "var/chain", "abs", "homes", "usr/home", "dot", "./var/.//run", "var/top", "/target")
+	links(t, e, "var/run", "../run", "var/abs", e.dir+"/run", "var/chain", "abs", "homes", "usr/home", "dot", "./var/.//run", "var/top", e.dir+"/target", "slash", e.dir)
+	if err := e.a.writeFile("/slash/s", nil, 0o644); err != nil {
+		t.Error(err)
+	}
 	// An absolute target starts at the root, not beside the link.
 	if err := e.a.writeFile("/var/top/t", []byte("t"), 0o644); err != nil {
 		t.Error(err)
@@ -83,12 +86,13 @@ func TestRootLinksStillFollowed(t *testing.T) {
 	}
 }
 
-// A loop, and a target that climbs above the root, are refused.
+// A loop, and a target outside the root, climbing or absolute, are refused.
 func TestRootLinksBounded(t *testing.T) {
 	e := setup(t)
 	userTree(t, e)
-	links(t, e, "loop", "loop", "up", "../../target")
-	for _, p := range []string{"/loop/f", "/up/f"} {
+	// "beside" only shares the first letters of the root's path.
+	links(t, e, "loop", "loop", "up", "../../target", "out", "/target", "beside", e.dir+"x")
+	for _, p := range []string{"/loop/f", "/up/f", "/out/f", "/beside/f"} {
 		if err := e.a.writeFile(p, nil, 0o644); !errors.Is(err, confine.ErrSymlink) {
 			t.Errorf("%s: error = %v, want a refusal", p, err)
 		}

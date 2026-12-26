@@ -299,9 +299,9 @@ bounded by it.
     name: nothing is chowned or chmodded by path.
   - `file` blocks (`write_files`): the final component may not be a symlink.
     The path is walked one component at a time. A parent symlink is followed,
-    inside `--root` (an absolute target starts there), only while every
-    directory passed so far, including those the previous links led through, is
-    one root alone can write; from the first directory someone else can write,
+    if it stays inside `--root`, only while every directory passed so far,
+    including those the previous links led through, is one root alone can
+    write; from the first directory someone else can write,
     a parent that is a symlink is refused. More than 32 links are refused.
   - Other paths are fixed system paths.
 - Evaluating a document is bounded, because it is not covered by that
