@@ -201,9 +201,6 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.label.NewSize < p.label.OldSize {
-		return nil, refuse("%s: the last partition ends beyond the disk", p.disk)
-	}
 	p.part = p.disk + string(disklabel.Name(p.label.Index))
 	// The label may already have been grown, by a run that stopped there: only
 	// the filesystem says whether there is still something to do.
@@ -224,16 +221,14 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 	if grown := sb.grownFrags(p.label.NewSize); grown > sb.frags {
 		p.gain = (grown - sb.frags) * (sb.fsize / sectorSize)
 	}
-	// A run that stopped after the label leaves it done and only the filesystem
-	// behind; without that, a label with nothing worth doing ends the run.
-	resume := p.gain >= MinGain && (!p.label.Changed() || p.label.NewSize-p.label.OldSize < MinGain)
-	if !resume {
+	// A label with nothing worth doing ends the run only when the filesystem
+	// has nothing to gain either.
+	if p.gain < MinGain {
 		if !p.label.Changed() || p.label.NewSize < p.label.OldSize || p.label.NewSize-p.label.OldSize < MinGain {
 			return nil, refuse("%s: nothing to grow", p.disk)
 		}
-	}
-	if p.gain < MinGain {
-		return nil, refuse("%s: nothing to grow", p.disk)
+		// growfs(8) stops at a whole cylinder group.
+		return nil, refuse("%s: the label could grow, but the filesystem by less than %d MiB", p.part, MinGain/2048)
 	}
 	if dry {
 		return p, nil

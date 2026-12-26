@@ -431,6 +431,16 @@ func TestSmallGainIsLeftAlone(t *testing.T) {
 	}
 }
 
+// The label could take MinGain more, but growfs stops at a whole cylinder
+// group, which leaves less than that for the filesystem.
+func TestGainLostToCylinderGroups(t *testing.T) {
+	d, f := layout(), newFake()
+	d.sectors = oldSize + MinGain
+	f.outputs["/sbin/disklabel"] = labelOutput(d.sectors)
+	var out bytes.Buffer
+	untouched(t, d, f, options(d, f, &out), &out, "sd0d: the label could grow, but the filesystem by less than 64 MiB")
+}
+
 // untouched runs o and checks that it refused: one line, no write, no unmount.
 func untouched(t *testing.T, d *disk, f *fake, o Options, out *bytes.Buffer, say string) {
 	t.Helper()
@@ -555,6 +565,9 @@ func TestRefusals(t *testing.T) {
 			d := layout()
 			delete(d.data, lastStart+sbOffUFS2/sectorSize+2) // where the magic is
 			return d
+		}},
+		{name: "last partition beyond the disk", say: "partition d ends at", disk: func() *disk {
+			return newDisk(part{0, areaStart, 1 << 19, 7}, part{3, lastStart, newSize, 7})
 		}},
 		{name: "swap last", say: "not 4.2BSD", disk: func() *disk {
 			return newDisk(part{0, areaStart, 1 << 19, 7}, part{1, swapStart, oldSize - swapStart, 1})
