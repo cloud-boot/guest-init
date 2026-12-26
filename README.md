@@ -99,6 +99,12 @@ key. On OpenBSD:
 - An account that already exists keeps its uid, home, shell and password; only
   the missing secondary groups are added. No group is ever removed. An account
   with uid 0 is refused.
+- **`create = true` also acts on an account that already exists, system
+  accounts such as `daemon` included.** The groups listed are added to it,
+  `doas = "nopass"` gives it root without a password, and the keys of the block
+  are installed for it. Only uid 0 is refused: check the name. No rule is
+  written for an account whose block does not say `doas = "nopass"`, but a group
+  such as `wheel` can carry rights under your own doas.conf.
 - A group bearing the new user's name, with no such user, is refused. A
   `useradd` that failed half way may leave one behind: remove it before the
   next boot.

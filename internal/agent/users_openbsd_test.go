@@ -65,7 +65,8 @@ func TestRealOpenBSDUsers(t *testing.T) {
 	logs := &strings.Builder{}
 	a := &Agent{
 		Root: root, Platform: platform.Platform{Name: "openbsd", Users: platform.OpenBSDUsers()},
-		Runner: ExecRunner{Out: logs}, Out: logs, Live: true,
+		// Without a log directory ExecRunner runs nothing.
+		Runner: ExecRunner{Out: logs, LogDir: logDir(t)}, Out: logs, Live: true,
 	}
 	d := &datasource.Data{}
 	parse := func(groups string) *config.Config {
