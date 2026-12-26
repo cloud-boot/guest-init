@@ -1,0 +1,2 @@
+go test fuzz v1
+string("duid: 0123456789abcdef\nbytes/sector: 512\ntotal sectors: 18446744073709551615\n  a: 18446744073709551615 64 4.2BSD\n")

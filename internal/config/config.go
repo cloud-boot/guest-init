@@ -79,6 +79,8 @@ type (
 	WriteFile = schema.WriteFile
 	// Command is one argv, executed directly (no shell).
 	Command = schema.Command
+	// Volume is an attached data volume to mount.
+	Volume = schema.Volume
 )
 
 // ValidHostname, ValidUserName and ValidKey are the schema's validators.

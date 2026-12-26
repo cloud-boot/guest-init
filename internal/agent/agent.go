@@ -318,6 +318,7 @@ type Agent struct {
 	Console  io.Writer // fingerprints and the host key block
 	Live     bool      // Root is the running system: set hostname, restart sshd
 	Timeout  time.Duration
+	Volumes  VolumeApplier // nil where data volumes are not supported
 
 	// betweenChecks is a test seam, called in installKeys after the directories
 	// are created and before the second symlink check: the window a racing
@@ -415,7 +416,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		// may be a loaded machine. Worst case: two evaluations of Child.Timeout
 		// plus the pipe grace each.
 		_, evalErr := a.Root.Lstat(a.evalFailedPath(id))
-		if evalErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
+		if evalErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys") && a.done(id, "volumes.json")) {
 			var err error
 			if cc, err = parseConfig(ud, d); err != nil && !config.IsRefusal(err) {
 				a.logf("config: the evaluator failed (%v), trying once more", err)
@@ -522,9 +523,30 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 			return nil
 		})
 	}
+	// Data volumes are not a step: they are mounted at every boot. One that
+	// fails costs nothing else, but no file is written under its mount point.
+	var unmounted []string
+	if isDoc {
+		var vols []config.Volume
+		if cc != nil {
+			vols = cc.Volumes
+			if err := a.recordVolumes(id, vols); err != nil {
+				errs = append(errs, fmt.Errorf("volumes: record: %w", err))
+			}
+		} else {
+			var err error
+			if vols, err = a.recordedVolumes(id); err != nil {
+				errs = append(errs, fmt.Errorf("volumes: record: %w", err))
+			}
+		}
+		var err error
+		if unmounted, err = a.applyVolumes(ctx, vols); err != nil {
+			errs = append(errs, fmt.Errorf("volumes: %w", err))
+		}
+	}
 	if ccErr == nil && isDoc {
 		// Not parsed at a later boot: the step is then done and does not run.
-		step("config", true, func() error { return a.applyConfig(ctx, cc) })
+		step("config", true, func() error { return a.applyConfig(ctx, cc, unmounted) })
 	}
 	if script != nil {
 		step("user-data-script", true, func() error { return a.runScript(ctx, id, script) })
@@ -684,10 +706,11 @@ type account struct {
 	home     string
 }
 
-func (a *Agent) lookup(name string) (*account, error) {
+// passwd returns the entry of name in /etc/passwd, with its ids.
+func (a *Agent) passwd(name string) (f []string, uid, gid int, err error) {
 	b, err := a.Root.ReadFile("/etc/passwd", 1<<20)
 	if err != nil {
-		return nil, err
+		return nil, 0, 0, err
 	}
 	for _, l := range strings.Split(string(b), "\n") {
 		f := strings.Split(l, ":")
@@ -697,15 +720,23 @@ func (a *Agent) lookup(name string) (*account, error) {
 		uid, e1 := strconv.Atoi(f[2])
 		gid, e2 := strconv.Atoi(f[3])
 		if e1 != nil || e2 != nil {
-			return nil, fmt.Errorf("passwd entry of %q is malformed", name)
+			return nil, 0, 0, fmt.Errorf("passwd entry of %q is malformed", name)
 		}
-		h, err := confine.Clean(f[5])
-		if err != nil || h == "/" {
-			return nil, fmt.Errorf("home directory %q of %q is not usable", f[5], name)
-		}
-		return &account{name, uid, gid, h}, nil
+		return f, uid, gid, nil
 	}
-	return nil, fmt.Errorf("user %q does not exist (guest-init does not create users)", name)
+	return nil, 0, 0, fmt.Errorf("user %q does not exist (guest-init does not create users)", name)
+}
+
+func (a *Agent) lookup(name string) (*account, error) {
+	f, uid, gid, err := a.passwd(name)
+	if err != nil {
+		return nil, err
+	}
+	h, err := confine.Clean(f[5])
+	if err != nil || h == "/" {
+		return nil, fmt.Errorf("home directory %q of %q is not usable", f[5], name)
+	}
+	return &account{name, uid, gid, h}, nil
 }
 
 func (a *Agent) authKeys(d *datasource.Data, cc *config.Config) error {
@@ -870,8 +901,11 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	return nil
 }
 
-func (a *Agent) applyConfig(ctx context.Context, cc *config.Config) error {
+func (a *Agent) applyConfig(ctx context.Context, cc *config.Config, unmounted []string) error {
 	for _, w := range cc.WriteFiles {
+		if m, ok := under(w.Path, unmounted); ok {
+			return fmt.Errorf("file %s: not written: the volume of %s is not mounted", w.Path, m)
+		}
 		if err := a.Root.WriteFile(w.Path, w.Data, fs.FileMode(w.Perm)); err != nil {
 			return fmt.Errorf("file %s: %w", w.Path, err)
 		}

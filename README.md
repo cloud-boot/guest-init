@@ -36,6 +36,8 @@ guest-init version
      the public keys to the console (see below);
    - runs a `#!` user-data script;
    - or applies a `#guest-init` HCL2 document (`#cloud-config` is refused).
+3. Mounts the [data volumes](#data-volumes-openbsd) of that document, at every
+   boot (OpenBSD).
 
 Two kinds of step, each with its own marker under
 `<state-dir>/<instance-id>/`:
@@ -158,7 +160,7 @@ run = [
 
 Schema: `hostname` (string), `locals { NAME = expr }`, `user "NAME" {
 ssh_authorized_keys = [..] }`, `file "ABSOLUTE-PATH" { content, permissions }`,
-and `run`, a list of argv lists. `run` entries are never passed to a shell.
+[`volume "NAME" { .. }`](#data-volumes-openbsd), and `run`, a list of argv lists. `run` entries are never passed to a shell.
 Paths must be absolute, without `..` or NUL; the size cap on `content` applies
 after evaluation.
 
@@ -217,6 +219,93 @@ bound is checked only then: a program's logs stay near 8 MiB plus what one run
 writes, but a background process the program left behind keeps its descriptor,
 goes on writing to the rotated file (`.log.0`) after a rotation, and is not
 bounded by it.
+
+## Data volumes (OpenBSD)
+
+A `volume` block mounts an attached data disk, and formats it the first time
+if asked. The volume is attached by the hypervisor (a Ceph RBD volume, say) and
+is a plain `sd` disk to the guest: no storage client and no storage secret in
+the instance.
+
+```hcl
+#guest-init
+volume "data" {
+  size   = "100G"        # exact size of the disk (1G = 1024³ bytes)
+  mount  = "/data"
+  format = true          # default false
+  grow   = true
+  owner  = "openbsd"
+  mode   = "0750"
+}
+```
+
+A volume selects its disk either by `size` or, once the disk is labelled, by
+`duid` (`sysctl hw.disknames` prints `name:duid`). The OpenBSD disk drivers give
+nothing better at first contact: vioblk(4) exposes no serial number.
+
+The rules, all of which refuse and never guess:
+
+- A disk is formatted only if `format = true`, it has no disklabel, it is the
+  only unlabelled and unmounted disk of exactly that size, every other disk
+  could be read, and **every byte of it has been read and is zero**. An all-zero
+  DUID alone does not mean blank.
+- The first format writes a label whose pack name is the volume name, then runs
+  newfs(8). Later boots find the disk by that name (or by `duid`) and only
+  check and mount it. A boot interrupted between the two steps is resumed only
+  if partition `a` is the only one and still entirely zero.
+- A boot interrupted **during** newfs(8) is not resumed: partition `a` holds
+  data by then, so the volume is refused at every boot. If it is certain that
+  this was the first format and the disk never held anything else, run
+  `newfs /dev/rsdNa` by hand (it destroys what is there).
+- One attached disk whose disklabel(8) output guest-init cannot read stops
+  every first format, since it may be the disk asked for. The log names it
+  (`not considered`): detach it, or repair its label, and reboot. Volumes that
+  already have a label are still mounted.
+- A labelled disk is never formatted: a filesystem that fsck_ffs(8) rejects is
+  left as it is.
+- `grow = true` extends partition `a` (the DUID is kept) and runs growfs(8)
+  before mounting. vioblk(4) reads the size of a disk when it attaches: after
+  growing a volume, reboot or re-attach it.
+- Before the label is extended, everything from the end of `a` to the end of
+  the disk is read and must be zero: a label with one partition does not say the
+  rest is free (the kernel leaves GPT partitions of a type it does not know out
+  of it). Data, a read error or a read still running after 30 minutes leaves the
+  volume at its old size, mounted, and reports it. A volume whose added space is
+  too large or slow to read in that time is grown by hand. A label extended by
+  something else than guest-init is not checked: growfs(8) takes what `a` covers
+  beyond the filesystem to be free.
+- guest-init puts no time limit on growfs(8) once started, because killing it
+  can leave the filesystem damaged.
+- The boot waits for guest-init until rc.d's `daemon_timeout` (one hour, or
+  `guest_init_timeout` in `rc.conf.local`). Past that, rc.d reports `timeout`
+  and the boot goes on: later services start and logins open **without the
+  volume**. guest-init and the tools it runs on volumes keep running in the
+  background, and the volume is mounted when they finish; what guest-init then
+  prints no longer reaches the console. A service that needs the volume has to
+  check that it is mounted. Do not reboot or halt while a volume is being grown
+  or formatted: that does stop growfs(8) and newfs(8). A volume not mounted
+  because of a reboot is taken up again at the next boot, within the limits
+  given here.
+- Volumes are mounted by DUID with `rw,nodev,nosuid,noexec`. Every directory
+  above the mount point must be a real directory (no symbolic link) owned by
+  root and not writable by others; the mount point itself must be empty.
+- A volume that fails is reported and retried at the next boot. It does not
+  stop the other steps, the hostname and SSH keys included; `file` blocks under
+  its mount point are refused rather than written to the root filesystem.
+
+guest-init mounts the volumes at **every boot** and writes nothing to
+`/etc/fstab`: fstab(5) has no `nofail`, so a detached volume would stop the boot
+of an installed system. Services that need the volume must start after
+`guest_init`.
+
+Limits: the blank check reads the whole disk and is abandoned after 30 minutes
+(the rc.d script also bounds guest-init to one hour), so a very large or slow
+volume is never formatted by guest-init; format it once by hand, with the
+volume name as pack name. On bsd.rd only a few disk nodes exist: run
+`sh MAKEDEV sd1` in `/dev` for the others.
+
+CI runs the real tools on vnd(4) disks in an OpenBSD VM. That does not prove how
+a virtio disk behaves.
 
 ## Security
 
@@ -283,7 +372,8 @@ bounded by it.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
-  `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
+  `FuzzOpenImage`, `FuzzParseLabel`, `FuzzParseDiskNames`, `FuzzParseMounts`)
+  with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.
@@ -348,7 +438,7 @@ Service and raw-device support are later steps.
 
 ## Roadmap
 
-Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
+Not in v0: growing the system disk, network configuration beyond DHCP, EC2 and NoCloud
 datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
 files), the Windows implementation, user creation.
 

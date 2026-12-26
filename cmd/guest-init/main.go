@@ -17,6 +17,7 @@ import (
 	"github.com/cloud-boot/guest-init/internal/confine"
 	"github.com/cloud-boot/guest-init/internal/datasource"
 	"github.com/cloud-boot/guest-init/internal/platform"
+	"github.com/cloud-boot/guest-init/internal/volume"
 	"github.com/spf13/cobra"
 )
 
@@ -84,11 +85,13 @@ func runCmd() *cobra.Command {
 		Long: `Fetches instance data from the config drive and/or the metadata service,
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
-script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
+script or a #guest-init HCL2 document (hostname, user, file, volume, run; see the
+README).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
-the next boot; a new instance id runs everything again. With --root other than
-/, files are written under that directory and no program is executed.`,
+the next boot; a new instance id runs everything again. The data volumes of a
+document are mounted at every boot (OpenBSD only). With --root other than /,
+files are written under that directory and no program is executed.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return run(cmd, &o, p)
@@ -183,7 +186,34 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 		Root: r, Platform: p, StateDir: o.stateDir, User: o.user,
 		Runner: runner, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
 	}
+	a.Volumes = volumes(p, live, a, out)
 	return a.Apply(ctx, data)
+}
+
+// volumes returns what mounts data volumes: nil where that is not supported,
+// and something that only says what it would do when --root is not /.
+func volumes(p platform.Platform, live bool, a *agent.Agent, out io.Writer) agent.VolumeApplier {
+	switch {
+	case p.Name != "openbsd":
+		return nil
+	case !live:
+		return dryVolumes{out}
+	}
+	return &volume.Manager{
+		Exec:  volume.SystemExec{},
+		Owner: a.AccountIDs,
+		Logf:  func(f string, v ...any) { fmt.Fprintf(out, "guest-init: "+f+"\n", v...) },
+	}
+}
+
+// dryVolumes is the volume counterpart of dryRunner: no disk is looked at.
+type dryVolumes struct{ out io.Writer }
+
+func (d dryVolumes) Apply(_ context.Context, vols []config.Volume) ([]string, error) {
+	for _, v := range vols {
+		fmt.Fprintf(d.out, "guest-init: (not executed, --root is not /) volume %s on %s\n", v.Name, v.Mount)
+	}
+	return nil, nil
 }
 
 // dryRunner is used when --root is not /: it never executes anything, so a

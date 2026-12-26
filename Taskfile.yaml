@@ -38,6 +38,9 @@ tasks:
       - '{{.GO}} test -run=^$ -fuzz=^FuzzParse$ -fuzztime=20s ./internal/config'
       - '{{.GO}} test -run=^$ -fuzz=^FuzzParseMeta$ -fuzztime=20s ./internal/datasource'
       - '{{.GO}} test -run=^$ -fuzz=^FuzzOpenImage$ -fuzztime=20s ./internal/datasource'
+      - '{{.GO}} test -run=^$ -fuzz=^FuzzParseLabel$ -fuzztime=20s ./internal/volume'
+      - '{{.GO}} test -run=^$ -fuzz=^FuzzParseDiskNames$ -fuzztime=20s ./internal/volume'
+      - '{{.GO}} test -run=^$ -fuzz=^FuzzParseMounts$ -fuzztime=20s ./internal/volume'
 
   openbsd:
     desc: 'Static OpenBSD binary for $ARCH (amd64 or arm64). Output: $OUT.'
