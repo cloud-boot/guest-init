@@ -48,7 +48,8 @@ executed. --disk is then required.`,
 			if err != nil {
 				return err
 			}
-			live := filepath.Clean(dir) == "/"
+			// A root directory, which Windows spells with a volume.
+			live := filepath.Clean(dir) == filepath.VolumeName(dir)+string(filepath.Separator)
 			if live && goos != "openbsd" {
 				fmt.Fprintf(out, "guest-init: disk grow: nothing changed: not supported on %s\n", goos)
 				return nil
