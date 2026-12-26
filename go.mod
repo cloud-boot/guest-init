@@ -7,8 +7,8 @@ require (
 	github.com/go-filesystems/fat32 v0.15.1
 	github.com/go-filesystems/interface v0.6.0
 	github.com/go-filesystems/iso9660 v0.5.3
-	github.com/go-volumes/disklabel v0.0.0-20261226171409-45489f84da09
-	github.com/go-volumes/gpt v0.3.2-0.20261226164417-7f9b867a9fe5
+	github.com/go-volumes/disklabel v0.0.0-20261226194945-d2fd97263df0
+	github.com/go-volumes/gpt v0.3.2-0.20261226194737-4c1cd37735fb
 	github.com/spf13/cobra v1.10.2
 	github.com/zclconf/go-cty v1.20.1
 )

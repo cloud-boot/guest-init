@@ -3,9 +3,15 @@
 // filesystem with growfs(8). It only ever grows the partition that ends last,
 // never /, and it never moves a start offset, shrinks or creates a filesystem.
 //
+// Whether there is anything to do is decided from the size the filesystem says
+// it has, not from the label: a run interrupted between the two is finished by
+// the next one.
+//
 // Everything that can be decided is decided before the filesystem is unmounted.
 // A refusal at that stage logs one line, changes nothing and is not an error:
 // this runs during boot, where "this disk cannot be grown" is a normal answer.
+// The exception is a filesystem that is neither mounted nor clean, which may be
+// what an interrupted growth left behind: that fails loudly.
 package grow
 
 import (
@@ -25,9 +31,8 @@ const (
 	typeA6     = 0xA6
 	typeGPT    = 0xEE // the protective entry of a GPT disk
 
-	// MinGain is the smallest enlargement worth unmounting a filesystem for,
-	// in sectors (64 MiB). It also makes a second run a no-op: what cylinder
-	// rounding leaves at the end of a disk is much smaller.
+	// MinGain is the smallest enlargement of the filesystem worth unmounting
+	// it for, in sectors (64 MiB).
 	MinGain = 64 << 20 / sectorSize
 )
 
@@ -75,21 +80,37 @@ type plan struct {
 	label     disklabel.Growth
 	mount     mountEntry
 	mountOpts string
+	gain      uint64 // sectors the filesystem will gain
 }
 
-// Run grows the disk if it can. It returns an error only when something failed
-// after the filesystem had been unmounted.
+// failure is a finding that must not pass for "nothing to do".
+type failure struct{ reason string }
+
+func (f *failure) Error() string { return f.reason }
+
+// byHand is what finishes a growth, on an unmounted partition.
+func byHand(part string) string {
+	raw := "/dev/r" + part
+	return fmt.Sprintf("fsck_ffs -f %s; growfs %s; fsck_ffs -f %s; mount /dev/%s", raw, raw, raw, part)
+}
+
+// Run grows the disk if it can. It returns an error when something failed after
+// the filesystem had been unmounted, or when the filesystem looks left half
+// grown.
 func Run(ctx context.Context, o Options) error {
 	p, err := prepare(ctx, o)
 	if err != nil {
 		// Nothing has been changed, whatever the reason.
+		var f *failure
+		if errors.As(err, &f) {
+			return fmt.Errorf("guest-init: DISK GROW FAILED, nothing changed: %w", err)
+		}
 		fmt.Fprintf(o.Out, "guest-init: disk grow: nothing changed: %v\n", err)
 		return nil
 	}
-	gain := p.label.NewSize - p.label.OldSize
 	if o.DryRunSectors != 0 {
-		fmt.Fprintf(o.Out, "guest-init: disk grow: dry run, would grow %s from %d to %d sectors (MBR slot %d from %d to %d); mount points not checked, nothing written\n",
-			p.part, p.label.OldSize, p.label.NewSize, p.mbr.Index, p.mbr.OldSectors, p.mbr.NewSectors)
+		fmt.Fprintf(o.Out, "guest-init: disk grow: dry run, would grow %s from %d to %d sectors (MBR slot %d from %d to %d) and its filesystem by %d MiB; mount points not checked, nothing written\n",
+			p.part, p.label.OldSize, p.label.NewSize, p.mbr.Index, p.mbr.OldSectors, p.mbr.NewSectors, p.gain/2048)
 		return nil
 	}
 	// From here an interrupted step must not be abandoned half way.
@@ -105,7 +126,7 @@ func Run(ctx context.Context, o Options) error {
 	if err != nil {
 		return fmt.Errorf("guest-init: DISK GROW FAILED on %s (%s): %w", p.part, p.mount.point, err)
 	}
-	fmt.Fprintf(o.Out, "guest-init: disk grow: %s on %s grew by %d MiB\n", p.part, p.mount.point, gain/2048)
+	fmt.Fprintf(o.Out, "guest-init: disk grow: %s on %s grew by %d MiB\n", p.part, p.mount.point, p.gain/2048)
 	return nil
 }
 
@@ -162,21 +183,33 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 	}
 	start := uint64(entry.StartOffset / sectorSize)
 	// gpt.List refuses an entry that ends beyond the size it was given.
-	p.mbr, err = gpt.PlanGrowMBR(dev, size, entry.Index, geo.sectors-start,
+	area := geo.sectors - start
+	// An MBR cannot describe sector 2^32-1 and beyond. An entry starts below
+	// that, so the subtraction does not wrap.
+	if limit := uint64(math.MaxUint32) - start; area > limit {
+		fmt.Fprintf(o.Out, "guest-init: disk grow: the MBR cannot describe the disk beyond 2 TiB: using %d of its %d sectors\n", uint64(math.MaxUint32), geo.sectors)
+		area = limit
+	}
+	p.mbr, err = gpt.PlanGrowMBR(dev, size, entry.Index, area,
 		gpt.Geometry{Heads: geo.heads, Sectors: geo.track})
 	if err != nil {
 		return nil, err
 	}
-	p.label, err = disklabel.PlanGrow(dev, disklabel.Area{Start: start, Sectors: geo.sectors - start, DiskSectors: geo.sectors})
+	// The label area is the MBR entry only once that has been validated: the
+	// library trusts it.
+	p.label, err = disklabel.PlanGrow(dev, disklabel.Area{Start: start, Sectors: area, DiskSectors: geo.sectors})
 	if err != nil {
 		return nil, err
 	}
-	if !p.label.Changed() || p.label.NewSize < p.label.OldSize || p.label.NewSize-p.label.OldSize < MinGain {
-		return nil, refuse("%s: nothing to grow", p.disk)
+	if p.label.NewSize < p.label.OldSize {
+		return nil, refuse("%s: the last partition ends beyond the disk", p.disk)
 	}
 	p.part = p.disk + string(disklabel.Name(p.label.Index))
-	if dry {
-		return p, nil
+	// The label may already have been grown, by a run that stopped there: only
+	// the filesystem says whether there is still something to do.
+	sb, err := readSuperblock(dev, p.label.Offset, p.label.OldSize)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", p.part, err)
 	}
 	found := 0
 	for _, m := range mounts {
@@ -184,6 +217,18 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 			p.mount = m
 			found++
 		}
+	}
+	if !dry && found == 0 && !sb.clean {
+		return nil, &failure{fmt.Sprintf("%s is not mounted and its filesystem is not clean, possibly from an interrupted growth; run: %s", p.part, byHand(p.part))}
+	}
+	if grown := sb.grownFrags(p.label.NewSize); grown > sb.frags {
+		p.gain = (grown - sb.frags) * (sb.fsize / sectorSize)
+	}
+	if p.gain < MinGain {
+		return nil, refuse("%s: nothing to grow", p.disk)
+	}
+	if dry {
+		return p, nil
 	}
 	switch {
 	case found != 1:
@@ -224,7 +269,7 @@ func openbsdEntry(dev io.ReaderAt, size int64) (gpt.Partition, error) {
 func enlarge(ctx context.Context, o Options, p *plan) error {
 	raw := "/dev/r" + p.part
 	if err := run(ctx, o, "/sbin/fsck_ffs", "-f", "-p", raw); err != nil {
-		return fmt.Errorf("the filesystem was not checked, so nothing was written: %w", err)
+		return fmt.Errorf("the filesystem was not checked, so nothing was written; with it unmounted, run %s: %w", byHand(p.part), err)
 	}
 	dev, err := o.Open(p.disk, true)
 	if err != nil {
@@ -246,7 +291,7 @@ func enlarge(ctx context.Context, o Options, p *plan) error {
 		return err
 	}
 	if err := run(ctx, o, "/sbin/growfs", "-y", raw); err != nil {
-		return fmt.Errorf("the partition is larger but the filesystem is not; with it unmounted, run growfs %s then fsck_ffs %s: %w", raw, raw, err)
+		return fmt.Errorf("the partition is larger but the filesystem is not; with it unmounted, run %s: %w", byHand(p.part), err)
 	}
 	// growfs(8) leaves the filesystem marked unclean, which mount refuses.
 	return run(ctx, o, "/sbin/fsck_ffs", "-f", "-p", raw)

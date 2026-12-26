@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -63,9 +64,43 @@ func a6(t *testing.T, sector []byte) (start, size uint32) {
 	return 0, 0
 }
 
+// filesystemSize is what the superblock of vnd0d says, in KiB.
+func filesystemSize(t *testing.T) uint64 {
+	t.Helper()
+	var start, size uint64
+	for _, line := range strings.Split(command(t, "disklabel", "vnd0"), "\n") {
+		if f := strings.Fields(line); len(f) > 3 && f[0] == "d:" {
+			size, _ = strconv.ParseUint(f[1], 10, 64)
+			start, _ = strconv.ParseUint(f[2], 10, 64)
+		}
+	}
+	d, err := OpenFile("/dev/rvnd0c", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	sb, err := readSuperblock(d, start, size)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("vnd0d: partition of %d sectors, superblock %+v", size, sb)
+	return sb.frags * sb.fsize / 1024
+}
+
+// noGrowfs runs everything but growfs: what an interrupted run leaves.
+type noGrowfs struct{ Exec }
+
+func (n noGrowfs) Output(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "/sbin/growfs" {
+		return nil, errors.New("not run")
+	}
+	return n.Exec.Output(ctx, name, args...)
+}
+
 // installed makes a 256 MiB disk image with 'a' and a last partition 'd' of
 // type last, then extends it to 768 MiB, as a larger virtual disk would be.
-func installed(t *testing.T, last string) {
+// newfs gets the extra arguments for 'd'.
+func installed(t *testing.T, last string, newfs ...string) {
 	t.Helper()
 	img := filepath.Join(t.TempDir(), "disk.img")
 	if err := os.WriteFile(img, nil, 0o600); err != nil {
@@ -99,7 +134,7 @@ func installed(t *testing.T, last string) {
 	command(t, "disklabel", "-R", "vnd0", path)
 	command(t, "newfs", "vnd0a")
 	if last != "swap" {
-		command(t, "newfs", "vnd0d")
+		command(t, "newfs", append(newfs, "vnd0d")...)
 	}
 	command(t, "vnconfig", "-u", "vnd0")
 	if err := os.Truncate(img, 768*mib); err != nil {
@@ -160,7 +195,8 @@ func TestVnd(t *testing.T) {
 			t.Fatal("content changed", err)
 		}
 		lines := strings.Fields(strings.Split(command(t, "df", "-k", mnt), "\n")[1])
-		if kib, err := strconv.Atoi(lines[1]); err != nil || kib < 600*1024 {
+		// The partition is about 700 MiB; growfs stops at a whole cylinder group.
+		if kib, err := strconv.Atoi(lines[1]); err != nil || kib < 450*1024 {
 			t.Errorf("filesystem of %s KiB did not grow", lines[1])
 		}
 		for _, line := range strings.Split(command(t, "mount"), "\n") {
@@ -182,6 +218,62 @@ func TestVnd(t *testing.T) {
 			t.Error("not clean")
 		}
 	})
+
+	// The label is grown and growfs has not run; the next run finishes. Once
+	// for each filesystem format.
+	for _, format := range []string{"1", "2"} {
+		t.Run("interrupted FFS"+format, func(t *testing.T) {
+			installed(t, "4.2BSD 2048 16384 1", "-O", format)
+			mnt := t.TempDir()
+			content := make([]byte, 4*mib)
+			if _, err := rand.Read(content); err != nil {
+				t.Fatal(err)
+			}
+			command(t, "mount", "/dev/vnd0a", t.TempDir())
+			command(t, "mount", "/dev/vnd0d", mnt)
+			if err := os.WriteFile(filepath.Join(mnt, "file"), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := filesystemSize(t)
+
+			var log, programs bytes.Buffer
+			err := Run(context.Background(), Options{
+				Disk: "vnd0",
+				Out:  &log,
+				Cmd:  noGrowfs{Exec{Out: &programs}},
+				Open: func(disk string, write bool) (Device, error) { return OpenFile("/dev/r"+disk+"c", write) },
+			})
+			t.Logf("%s%s%v", programs.String(), log.String(), err)
+			if err == nil || !strings.Contains(err.Error(), "growfs /dev/rvnd0d") {
+				t.Fatal("growfs was skipped and Run did not say so")
+			}
+			if size := filesystemSize(t); size != old {
+				t.Fatalf("filesystem of %d KiB, was %d", size, old)
+			}
+			after := mbr(t)
+
+			if log := growVnd0(t); !strings.Contains(log, "grew by ") {
+				t.Fatalf("second run: %q", log)
+			}
+			if size := filesystemSize(t); size < 450*1024 {
+				t.Errorf("filesystem of %d KiB did not grow", size)
+			}
+			if !bytes.Equal(mbr(t), after) {
+				t.Error("the MBR was written again")
+			}
+			got, err := os.ReadFile(filepath.Join(mnt, "file"))
+			if err != nil || !bytes.Equal(got, content) {
+				t.Fatal("content changed", err)
+			}
+			if log := growVnd0(t); !strings.Contains(log, "nothing to grow") {
+				t.Errorf("third run: %q", log)
+			}
+			command(t, "umount", mnt)
+			if out := command(t, "fsck_ffs", "-f", "-n", "/dev/rvnd0d"); strings.Contains(out, "?") {
+				t.Error("not clean")
+			}
+		})
+	}
 
 	t.Run("swap last is refused", func(t *testing.T) {
 		installed(t, "swap")

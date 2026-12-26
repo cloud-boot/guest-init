@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,8 +102,43 @@ func newDisk(parts ...part) *disk {
 	}
 	le.PutUint16(l[136:], sum)
 	d.data[areaStart+1] = l
+	for _, p := range parts {
+		if p.fstype == 7 {
+			d.putSuperblock(p.offset, sbOffUFS2, superblockBytes(p.size/4, true))
+		}
+	}
 	return d
 }
+
+// superblockBytes is an FFS2 superblock of the given number of 2 KiB fragments,
+// in cylinder groups of 16384 fragments (32 MiB).
+func superblockBytes(frags uint64, clean bool) []byte {
+	le := binary.LittleEndian
+	b := make([]byte, sbSize)
+	le.PutUint32(b[offMagic:], magicUFS2)
+	le.PutUint64(b[offSblockloc:], sbOffUFS2)
+	le.PutUint32(b[offBSize:], 16384)
+	le.PutUint32(b[offFSize:], 2048)
+	le.PutUint32(b[offFrag:], 8)
+	le.PutUint32(b[offFsbtodb:], 2)
+	le.PutUint32(b[offFPG:], 16384)
+	le.PutUint32(b[offNCG:], uint32((frags+16383)/16384))
+	le.PutUint64(b[offSize:], frags)
+	if clean {
+		b[offClean] = 1
+	}
+	return b
+}
+
+func (d *disk) putSuperblock(partStart, at uint64, b []byte) {
+	for i := 0; i < len(b); i += sectorSize {
+		d.data[int64(partStart+at/sectorSize)+int64(i/sectorSize)] = slices.Clone(b[i : i+sectorSize])
+	}
+}
+
+// grown is what growfs leaves in the last partition of layout() on a disk of
+// newSize sectors: a whole number of groups.
+const grown = (newSize - lastStart) / 4 / 16384 * 16384
 
 // layout is / then swap then /home last, as obimage's auto layout ends.
 func layout() *disk {
@@ -128,6 +164,7 @@ type fake struct {
 	calls   []string
 	seen    map[string]int
 	ctxErr  error
+	growfs  func() // what a successful growfs does to the disk
 }
 
 func newFake() *fake {
@@ -149,6 +186,9 @@ func (f *fake) Output(ctx context.Context, name string, args ...string) ([]byte,
 	if err != nil {
 		return []byte("it\nfailed"), err
 	}
+	if name == "/sbin/growfs" && f.growfs != nil {
+		f.growfs()
+	}
 	// Listing calls return text; the others say nothing.
 	if len(args) == 0 || (name == "/sbin/disklabel" && args[0] != "-c") {
 		return []byte(f.outputs[name]), nil
@@ -168,6 +208,7 @@ var boom = errors.New("boom")
 
 func TestGrow(t *testing.T) {
 	d, f := layout(), newFake()
+	f.growfs = func() { d.putSuperblock(lastStart, sbOffUFS2, superblockBytes(grown, false)) }
 	bootCode := slices.Clone(d.data[0][:446])
 	var out bytes.Buffer
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,7 +251,7 @@ func TestGrow(t *testing.T) {
 	if le.Uint32(p[4:]) != lastStart || le.Uint32(p[0:]) <= oldSize-lastStart {
 		t.Errorf("partition d: offset %d size %d", le.Uint32(p[4:]), le.Uint32(p[0:]))
 	}
-	if !strings.Contains(out.String(), "sd0d on /home grew by 1024 MiB") {
+	if !strings.Contains(out.String(), "sd0d on /home grew by 992 MiB") {
 		t.Errorf("log %q", out.String())
 	}
 
@@ -223,6 +264,158 @@ func TestGrow(t *testing.T) {
 	if len(f2.calls) != 2 || len(d.writes) != writes || !strings.Contains(out.String(), "nothing to grow") {
 		t.Errorf("second run: %v, %q", f2.calls, out.String())
 	}
+}
+
+// A disk larger than an MBR can describe is used up to that limit.
+func TestGrowStopsAtTheMBRLimit(t *testing.T) {
+	d, f := layout(), newFake()
+	d.sectors = 1 << 33
+	f.outputs["/sbin/disklabel"] = labelOutput(d.sectors)
+	var out bytes.Buffer
+	if err := Run(context.Background(), options(d, f, &out)); err != nil {
+		t.Fatal(err)
+	}
+	size := binary.LittleEndian.Uint32(d.data[0][446+3*16+12:])
+	if size != math.MaxUint32-areaStart {
+		t.Errorf("MBR size %d", size)
+	}
+	if !strings.Contains(out.String(), "beyond 2 TiB: using 4294967295 of its 8589934592 sectors") ||
+		!strings.Contains(out.String(), "sd0d on /home grew by ") {
+		t.Errorf("log %q", out.String())
+	}
+}
+
+func TestInterruptedGrowIsFinished(t *testing.T) {
+	d, f := layout(), newFake()
+	f.fail["/sbin/growfs"] = boom
+	var out bytes.Buffer
+	if err := Run(context.Background(), options(d, f, &out)); err == nil {
+		t.Fatal("growfs failed and Run did not")
+	}
+	// The label is grown, the filesystem is not.
+	f, writes := newFake(), len(d.writes)
+	out.Reset()
+	if err := Run(context.Background(), options(d, f, &out)); err != nil {
+		t.Fatal(err)
+	}
+	if f.seen["/sbin/growfs"] != 1 || f.seen["/sbin/fsck_ffs"] != 2 || len(d.writes) != writes ||
+		!strings.Contains(out.String(), "sd0d on /home grew by 992 MiB") {
+		t.Errorf("%v, writes %v, %q", f.calls, d.writes, out.String())
+	}
+}
+
+func TestUncleanAndUnmountedFailsLoudly(t *testing.T) {
+	const onlyRoot = "/dev/sd0a on / type ffs (local)\n"
+	// Whatever the size says: growfs may have written it and stopped there.
+	for _, frags := range []uint64{(oldSize - lastStart) / 4, grown} {
+		d, f := layout(), newFake()
+		if err := Run(context.Background(), options(d, f, io.Discard)); err != nil {
+			t.Fatal(err)
+		}
+		d.putSuperblock(lastStart, sbOffUFS2, superblockBytes(frags, false))
+		f, writes := newFake(), len(d.writes)
+		f.outputs["/sbin/mount"] = onlyRoot
+		var out bytes.Buffer
+		err := Run(context.Background(), options(d, f, &out))
+		if err == nil || !strings.Contains(err.Error(), "DISK GROW FAILED") ||
+			!strings.Contains(err.Error(), "fsck_ffs -f /dev/rsd0d; growfs /dev/rsd0d; fsck_ffs -f /dev/rsd0d; mount /dev/sd0d") {
+			t.Errorf("%d fragments: %v", frags, err)
+		}
+		if len(f.calls) != 2 || len(d.writes) != writes || out.Len() != 0 {
+			t.Errorf("%v %q", f.calls, out.String())
+		}
+	}
+}
+
+// superblockOnly is a partition that holds nothing but superblocks.
+func superblockOnly(sectors uint64, at map[uint64][]byte) *disk {
+	d := &disk{sectors: sectors, data: map[int64][]byte{}}
+	for off, b := range at {
+		d.putSuperblock(0, off, b)
+	}
+	return d
+}
+
+func ufs1(frags uint32, flags byte) []byte {
+	le := binary.LittleEndian
+	b := superblockBytes(uint64(frags), true)
+	le.PutUint32(b[offMagic:], magicUFS1)
+	le.PutUint32(b[offFFS1Size:], frags)
+	le.PutUint64(b[offSize:], 1) // stale, unless flags say otherwise
+	if flags != 0 {
+		le.PutUint32(b[offNCG:], 1)
+	}
+	b[offFFS1Flags] = flags
+	return b
+}
+
+func TestReadSuperblock(t *testing.T) {
+	const sectors = 1 << 20
+	le := binary.LittleEndian
+	edit := func(off int, v uint32) []byte {
+		b := superblockBytes(100000, true)
+		le.PutUint32(b[off:], v)
+		return b
+	}
+	moved := superblockBytes(100000, true)
+	le.PutUint64(moved[offSblockloc:], 8192)
+	for _, c := range []struct {
+		name  string
+		at    map[uint64][]byte
+		frags uint64
+		say   string
+	}{
+		{name: "FFS2", at: map[uint64][]byte{sbOffUFS2: superblockBytes(100000, true)}, frags: 100000},
+		{name: "FFS1", at: map[uint64][]byte{sbOffUFS1: ufs1(100000, 0)}, frags: 100000},
+		{name: "FFS1 with 64-bit size", at: map[uint64][]byte{sbOffUFS1: ufs1(100000, flagUpdated)}, frags: 1},
+		{name: "FFS1 copy at 65536", at: map[uint64][]byte{sbOffUFS2: ufs1(5, 0), sbOffUFS1: ufs1(100000, 0)}, frags: 100000},
+		{name: "nothing", say: "no FFS superblock"},
+		{name: "FFS2 elsewhere", at: map[uint64][]byte{sbOffUFS2: moved}, say: "no FFS superblock"},
+		{name: "block size", at: map[uint64][]byte{sbOffUFS2: edit(offBSize, 16385)}, say: "block 16385"},
+		{name: "fragment size", at: map[uint64][]byte{sbOffUFS2: edit(offFSize, 0)}, say: "fragment 0"},
+		{name: "frag", at: map[uint64][]byte{sbOffUFS2: edit(offFrag, 4)}, say: "frag 4"},
+		{name: "fsbtodb", at: map[uint64][]byte{sbOffUFS2: edit(offFsbtodb, 64)}, say: "fsbtodb 64"},
+		{name: "no size", at: map[uint64][]byte{sbOffUFS2: edit(offSize, 0)}, say: "0 fragments"},
+		{name: "larger than the partition", at: map[uint64][]byte{sbOffUFS2: superblockBytes(sectors/4+1, true)}, say: "in a partition of"},
+		{name: "negative size", at: map[uint64][]byte{sbOffUFS2: superblockBytes(1<<63, true)}, say: "in a partition of"},
+		{name: "no group size", at: map[uint64][]byte{sbOffUFS2: edit(offFPG, 0)}, say: "groups of 0"},
+		{name: "negative group size", at: map[uint64][]byte{sbOffUFS2: edit(offFPG, 1<<31)}, say: "groups of"},
+		{name: "group count", at: map[uint64][]byte{sbOffUFS2: edit(offNCG, 6)}, say: "in 6 groups"},
+	} {
+		sb, err := readSuperblock(superblockOnly(sectors, c.at), 0, sectors)
+		switch {
+		case c.say != "":
+			if err == nil || !strings.Contains(err.Error(), c.say) {
+				t.Errorf("%s: %+v, %v", c.name, sb, err)
+			}
+		case err != nil || sb.frags != c.frags || sb.fsize != 2048 || sb.fpg != 16384 || !sb.clean:
+			t.Errorf("%s: %+v, %v", c.name, sb, err)
+		}
+	}
+	if _, err := readSuperblock(superblockOnly(16, nil), 0, sectors); err == nil || !strings.Contains(err.Error(), "cannot read") {
+		t.Errorf("short disk: %v", err)
+	}
+	if _, err := readSuperblock(superblockOnly(16, nil), 0, 16); err == nil || !strings.Contains(err.Error(), "no FFS superblock") {
+		t.Errorf("small partition: %v", err)
+	}
+}
+
+func FuzzSuperblock(f *testing.F) {
+	f.Add(superblockBytes(100000, true)[:offMagic+4], uint64(1<<20))
+	f.Add(ufs1(100000, 0)[:offMagic+4], uint64(1<<20))
+	f.Fuzz(func(t *testing.T, data []byte, sectors uint64) {
+		b := make([]byte, sbSize)
+		copy(b, data)
+		sectors %= 1 << 54
+		sb, err := parseSuperblock(b, sectors)
+		if err != nil {
+			return
+		}
+		per := sb.fsize / sectorSize
+		if sb.frags == 0 || sb.frags*per > sectors || sb.grownFrags(sectors)*per > sectors {
+			t.Fatalf("%+v in %d sectors", sb, sectors)
+		}
+	})
 }
 
 func TestSmallGainIsLeftAlone(t *testing.T) {
@@ -358,6 +551,11 @@ func TestRefusals(t *testing.T) {
 		{name: "entry beyond disk", say: "exceeds device size", disk: beyond},
 		{name: "partition after OpenBSD", say: "gpt: ", disk: followed},
 		{name: "no label", say: "no label", disk: func() *disk { d := layout(); delete(d.data, areaStart+1); return d }},
+		{name: "no filesystem", say: "sd0d: no FFS superblock", disk: func() *disk {
+			d := layout()
+			delete(d.data, lastStart+sbOffUFS2/sectorSize+2) // where the magic is
+			return d
+		}},
 		{name: "swap last", say: "not 4.2BSD", disk: func() *disk {
 			return newDisk(part{0, areaStart, 1 << 19, 7}, part{1, swapStart, oldSize - swapStart, 1})
 		}},
@@ -416,7 +614,7 @@ func TestFailuresAfterUnmount(t *testing.T) {
 			}
 		}},
 		{"label reload", "disklabel -c sd0: boom", 2, false, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/disklabel#2"] = boom }},
-		{"growfs", "run growfs /dev/rsd0d", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/growfs"] = boom }},
+		{"growfs", "run fsck_ffs -f /dev/rsd0d; growfs /dev/rsd0d; fsck_ffs -f /dev/rsd0d", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/growfs"] = boom }},
 		{"last fsck", "fsck_ffs -f -p /dev/rsd0d: boom", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/fsck_ffs#2"] = boom }},
 		{"remount", "/dev/sd0d IS NOT MOUNTED on /home", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/mount#2"] = boom }},
 	} {

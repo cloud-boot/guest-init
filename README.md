@@ -356,10 +356,23 @@ goes on booting. Nothing is ever shrunk or created anew.
 There is no once-per-instance marker: the 64 MiB threshold makes the next boot a
 no-op, and a later enlargement of the disk is taken too.
 
-Limit: if growfs(8) fails or the machine stops after the label was written, the
-partition is larger than the filesystem, and later runs see nothing to grow. With
-the filesystem unmounted, run `growfs /dev/r<partition>` then
-`fsck_ffs /dev/r<partition>`.
+Whether there is something to do is read from the FFS superblock, not from the
+label, so a run that stopped after writing the label is finished by the next one.
+growfs(8) on OpenBSD grows to a whole number of cylinder groups only, so up to one
+group at the end of the partition stays unused.
+
+When the partition is neither mounted nor clean, which an interrupted growfs(8)
+can leave behind, nothing is changed, `DISK GROW FAILED` is printed with the exit
+status 1 and the commands to run by hand. An interruption in the middle of
+growfs(8) itself is not tested: if the boot-time fsck repairs and mounts such a
+filesystem and its superblock already has the new size, later runs see nothing to
+grow.
+
+An MBR cannot describe more than 2 TiB: on a larger disk the growth stops there
+and the log says so. Only 512-byte sectors are supported.
+
+The superblock parser and the parsers of mount(8) and disklabel(8) output are
+fuzzed.
 
 `--disk sd0` names the disk. `--root DIR` (other than `/`) is a dry run on the
 image `DIR/dev/r<disk>c`: `--disk` is required, nothing is written and no program
