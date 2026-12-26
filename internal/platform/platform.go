@@ -24,6 +24,8 @@ type Platform struct {
 	SetHostname func(name string) error
 	// RestartSSHD makes sshd pick up freshly generated host keys.
 	RestartSSHD func(ctx context.Context, run func(ctx context.Context, name string, args ...string) error) error
+	// Users creates accounts; nil where that is not implemented.
+	Users *UserOps
 }
 
 // Current returns the platform of the running GOOS.

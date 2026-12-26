@@ -1,0 +1,2 @@
+go test fuzz v1
+string("permit persist :wheel\n# BEGIN guest-init: managed block, rewritten at first boot\npermit nopass \"a\"\n# END guest-init\ndeny bob")

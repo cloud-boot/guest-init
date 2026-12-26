@@ -85,6 +85,7 @@ jobs:
           go test -c -o bin/config.test ./internal/config
           go test -c -o bin/agent.test ./internal/agent
           go test -c -o bin/guest-init.test ./cmd/guest-init
+          go test -c -o bin/platform.test ./internal/platform
       - name: start the OpenBSD VM
         uses: cross-platform-actions/action@v1.9.0
         with:
@@ -98,6 +99,15 @@ jobs:
           (cd internal/config && ../../bin/config.test -test.count=1 -test.v)
           (cd internal/agent && ../../bin/agent.test -test.count=1)
           (cd cmd/guest-init && ../../bin/guest-init.test -test.count=1)
+          (cd internal/platform && ../../bin/platform.test -test.count=1)
+      # useradd(8), usermod(8) and doas(1) for real: a user is created from a
+      # document, then checked with the system's own tools. The grep refuses a
+      # run that matched or skipped the test.
+      - name: user creation on the real system
+        run: |
+          (cd internal/agent && sudo env GUESTINIT_REAL_USERS=1 ../../bin/agent.test -test.count=1 -test.run '^TestRealOpenBSDUsers$' -test.v >/tmp/real.log 2>&1) || { cat /tmp/real.log; false; }
+          cat /tmp/real.log
+          grep -q '^--- PASS: TestRealOpenBSDUsers' /tmp/real.log
       # The rc.d script is what starts the agent at boot, and no Go test runs
       # it: install it with a stub in place of the agent, start it through
       # rcctl(8) and the VM's own rc.subr(8), and check the stub was run with

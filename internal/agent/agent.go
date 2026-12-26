@@ -415,7 +415,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		// may be a loaded machine. Worst case: two evaluations of Child.Timeout
 		// plus the pipe grace each.
 		_, evalErr := a.Root.Lstat(a.evalFailedPath(id))
-		if evalErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "authkeys")) {
+		if evalErr != nil && !(a.done(id, "config") && a.done(id, "hostname") && a.done(id, "users") && a.done(id, "authkeys")) {
 			var err error
 			if cc, err = parseConfig(ud, d); err != nil && !config.IsRefusal(err) {
 				a.logf("config: the evaluator failed (%v), trying once more", err)
@@ -514,6 +514,10 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 	// action, retried alone, so a failed restart never regenerates the keys.
 	if step("hostkeys", false, func() error { return a.hostKeys(ctx) }) {
 		step("hostkeys-announce", false, func() error { return a.publishHostKeys(ctx) })
+	}
+	// Accounts come before their keys and before anything the document runs.
+	if cc != nil {
+		step("users", false, func() error { return a.users(ctx, cc) })
 	}
 	step("authkeys", false, func() error { return a.authKeys(d, cc) })
 	if unsupported {
@@ -705,7 +709,7 @@ func (a *Agent) lookup(name string) (*account, error) {
 		}
 		return &account{name, uid, gid, h}, nil
 	}
-	return nil, fmt.Errorf("user %q does not exist (guest-init does not create users)", name)
+	return nil, fmt.Errorf("user %q %w", name, errNoUser)
 }
 
 func (a *Agent) authKeys(d *datasource.Data, cc *config.Config) error {
@@ -745,7 +749,12 @@ func (a *Agent) authKeys(d *datasource.Data, cc *config.Config) error {
 	}
 	sort.Strings(users)
 	for _, u := range users {
-		if err := a.installKeys(u, want[u]); err != nil {
+		err := a.installKeys(u, want[u])
+		if !a.Live && errors.Is(err, errNoUser) && toBeCreated(cc, u) {
+			a.logf("user %s: not created in a dry run, its keys are not installed", u)
+			continue
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("user %s: %w", u, err))
 		}
 	}
