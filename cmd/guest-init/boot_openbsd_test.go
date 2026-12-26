@@ -235,7 +235,8 @@ func TestRealOpenBSDFirstBoot(t *testing.T) {
 
 	// The same instance again: a changed document does nothing.
 	log = boot("gitboot-3", user("gitboot", full)+user("gitlate", full))
-	if !strings.Contains(log, "users: already done") {
+	// The document is not even evaluated again, so there is no users step.
+	if strings.Contains(log, "users: done") {
 		t.Error("the users step ran again")
 	}
 	if strings.Contains(read("/etc/passwd"), "gitlate:") {
