@@ -614,7 +614,7 @@ func TestFailuresAfterUnmount(t *testing.T) {
 			}
 		}},
 		{"label reload", "disklabel -c sd0: boom", 2, false, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/disklabel#2"] = boom }},
-		{"growfs", "run fsck_ffs -f /dev/rsd0d; growfs /dev/rsd0d; fsck_ffs -f /dev/rsd0d", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/growfs"] = boom }},
+		{"growfs", "run growfs /dev/rsd0d then fsck_ffs /dev/rsd0d", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/growfs"] = boom }},
 		{"last fsck", "fsck_ffs -f -p /dev/rsd0d: boom", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/fsck_ffs#2"] = boom }},
 		{"remount", "/dev/sd0d IS NOT MOUNTED on /home", 2, true, func(_ *disk, f *fake, _ *Options) { f.fail["/sbin/mount#2"] = boom }},
 	} {
@@ -635,6 +635,11 @@ func TestFailuresAfterUnmount(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "grew") {
 				t.Errorf("log claims success: %q", out.String())
+			}
+			// The whole way to finish is logged before growfs runs.
+			const byHand = "fsck_ffs -f /dev/rsd0d; growfs /dev/rsd0d; fsck_ffs -f /dev/rsd0d; mount /dev/sd0d"
+			if c.grows && !strings.Contains(out.String(), byHand) {
+				t.Errorf("no way to finish in %q", out.String())
 			}
 		})
 	}
