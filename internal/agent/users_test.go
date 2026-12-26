@@ -117,6 +117,11 @@ func TestApplyUserFails(t *testing.T) {
 func TestApplyUsersUnsupported(t *testing.T) {
 	skipUnixPerms(t)
 	e := setup(t)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a platform without account operations must refuse, not panic: %v", r)
+		}
+	}()
 	err := e.a.Apply(context.Background(), data("id-1", userDoc))
 	if !errors.Is(err, platform.ErrUnsupported) {
 		t.Fatalf("err = %v", err)
