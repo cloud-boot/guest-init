@@ -236,7 +236,6 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 		return nil, refuse("%s: nothing to grow", p.disk)
 	}
 	if dry {
-		fmt.Fprintf(o.Out, "guest-init: disk grow: dry run, the filesystem of %s would gain %d MiB\n", p.part, p.gain/2048)
 		return p, nil
 	}
 	switch {
