@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("/dev/rd0a on / type ffs (local)\n/dev/sd1a on /mnt on type x type ffs (local, read-only)\n")

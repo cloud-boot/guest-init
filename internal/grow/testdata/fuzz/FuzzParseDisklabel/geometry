@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("# /dev/rsd0c:\ntype: SCSI\nbytes/sector: 512\nsectors/track: 63\ntracks/cylinder: 255\ntotal sectors: 41943040\n")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("sectors/track: 4294967296\ntracks/cylinder: 4294967296\ntotal sectors: 18446744073709551616\n")
