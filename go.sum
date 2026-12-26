@@ -21,8 +21,10 @@ github.com/go-filesystems/kerneljudge v0.4.1 h1:sw9+05B0zD0PXiNCUZGOUcpepgEyJ0Dc
 github.com/go-filesystems/kerneljudge v0.4.1/go.mod h1:lAAzT+kVX3EKU4dthiH8aXCokEuKu3oSvuHEtUc9Ajc=
 github.com/go-test/deep v1.0.3 h1:ZrJSEWsXzPOxaZnFteGEfooLba+ju3FYIbOrS+rQd68=
 github.com/go-test/deep v1.0.3/go.mod h1:wGDj63lr65AM2AQyKZd/NYHGb0R+1RLqB8NKt3aSFNA=
-github.com/go-volumes/gpt v0.3.0 h1:ZA33VVlmlkA47fFY+BkFylsufqq1TBoASIuBmri+xsw=
-github.com/go-volumes/gpt v0.3.0/go.mod h1:Dha6JL5/mGyDai8tWvZOPYn6pqe75NOtMRYGm3N4Qv8=
+github.com/go-volumes/disklabel v0.0.0-20261226171409-45489f84da09 h1:MUL0OKsA2rJQ+eD3UJ1k34LHF5Hw1XQa2Ys4WVigU9I=
+github.com/go-volumes/disklabel v0.0.0-20261226171409-45489f84da09/go.mod h1:kC4aphShval8h0mj3E3X8+M+Lbyu55SGNFJ/Cb9FH2U=
+github.com/go-volumes/gpt v0.3.2-0.20261226164417-7f9b867a9fe5 h1:3VNa+onPQw510vvL7JKmtG1dE7A0MQrB/16gJ+yt+3Y=
+github.com/go-volumes/gpt v0.3.2-0.20261226164417-7f9b867a9fe5/go.mod h1:Dha6JL5/mGyDai8tWvZOPYn6pqe75NOtMRYGm3N4Qv8=
 github.com/go-volumes/safeio v0.1.1 h1:BT53dga6elF3A8QXxzZcz/Xclbb3FrpPfKjyL7k1X0E=
 github.com/go-volumes/safeio v0.1.1/go.mod h1:Xitv1BsPmFxrxxlkHNBZ4PIA+5lbf3F6N/+7ecsHFnY=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
