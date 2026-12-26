@@ -26,6 +26,10 @@ import (
 	"github.com/go-volumes/gpt"
 )
 
+// planLabel is disklabel.PlanGrow, a variable so that a test can break the
+// library's promise.
+var planLabel = disklabel.PlanGrow
+
 const (
 	sectorSize = 512
 	typeA6     = 0xA6
@@ -197,9 +201,14 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 	}
 	// The label area is the MBR entry only once that has been validated: the
 	// library trusts it.
-	p.label, err = disklabel.PlanGrow(dev, disklabel.Area{Start: start, Sectors: area, DiskSectors: geo.sectors})
+	p.label, err = planLabel(dev, disklabel.Area{Start: start, Sectors: area, DiskSectors: geo.sectors})
 	if err != nil {
 		return nil, err
+	}
+	// The library refuses a partition outside its bounds; every size below
+	// is computed on that promise.
+	if p.label.NewSize < p.label.OldSize {
+		return nil, refuse("%s: the last partition ends beyond the disk", p.disk)
 	}
 	p.part = p.disk + string(disklabel.Name(p.label.Index))
 	// The label may already have been grown, by a run that stopped there: only
@@ -221,25 +230,32 @@ func prepare(ctx context.Context, o Options) (*plan, error) {
 	if grown := sb.grownFrags(p.label.NewSize); grown > sb.frags {
 		p.gain = (grown - sb.frags) * (sb.fsize / sectorSize)
 	}
-	// A label with nothing worth doing ends the run only when the filesystem
-	// has nothing to gain either.
-	if p.gain < MinGain {
+	// A run that stopped after the label leaves it done and only the filesystem
+	// behind; without that, a label with nothing worth doing ends the run, and
+	// does so whatever the partition is mounted as.
+	resume := p.gain >= MinGain && (!p.label.Changed() || p.label.NewSize-p.label.OldSize < MinGain)
+	if !resume {
 		if !p.label.Changed() || p.label.NewSize < p.label.OldSize || p.label.NewSize-p.label.OldSize < MinGain {
 			return nil, refuse("%s: nothing to grow", p.disk)
 		}
-		// growfs(8) stops at a whole cylinder group.
-		return nil, refuse("%s: the label could grow, but the filesystem by less than %d MiB", p.part, MinGain/2048)
+	}
+	// A dry run changes nothing, so it does not care how the partition is mounted.
+	if !dry {
+		switch {
+		case found != 1:
+			return nil, refuse("%s, the last partition, is mounted %d times, not once", p.part, found)
+		case p.mount.point == "/":
+			return nil, refuse("%s is the root filesystem, which cannot be grown while running", p.part)
+		case p.mount.fstype != "ffs":
+			return nil, refuse("%s is mounted as %s, not ffs", p.part, p.mount.fstype)
+		}
+	}
+	// The label has room, but growfs(8) stops at a whole cylinder group.
+	if p.gain < MinGain {
+		return nil, refuse("%s: nothing to grow", p.disk)
 	}
 	if dry {
 		return p, nil
-	}
-	switch {
-	case found != 1:
-		return nil, refuse("%s, the last partition, is mounted %d times, not once", p.part, found)
-	case p.mount.point == "/":
-		return nil, refuse("%s is the root filesystem, which cannot be grown while running", p.part)
-	case p.mount.fstype != "ffs":
-		return nil, refuse("%s is mounted as %s, not ffs", p.part, p.mount.fstype)
 	}
 	if p.mountOpts, err = mountOptions(p.mount.flags); err != nil {
 		return nil, err

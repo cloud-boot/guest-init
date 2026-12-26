@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/go-volumes/disklabel"
 )
 
 const (
@@ -438,7 +440,31 @@ func TestGainLostToCylinderGroups(t *testing.T) {
 	d.sectors = oldSize + MinGain
 	f.outputs["/sbin/disklabel"] = labelOutput(d.sectors)
 	var out bytes.Buffer
-	untouched(t, d, f, options(d, f, &out), &out, "sd0d: the label could grow, but the filesystem by less than 64 MiB")
+	untouched(t, d, f, options(d, f, &out), &out, "nothing to grow")
+}
+
+// A disk already grown says so, also when the last partition could not be
+// grown while running.
+func TestNothingToGrowComesBeforeTheMountChecks(t *testing.T) {
+	d, f := layout(), newFake()
+	d.sectors = oldSize
+	f.outputs["/sbin/disklabel"] = labelOutput(d.sectors)
+	f.outputs["/sbin/mount"] = "/dev/sd0d on / type ffs (local)\n"
+	var out bytes.Buffer
+	untouched(t, d, f, options(d, f, &out), &out, "nothing to grow")
+}
+
+func TestLibraryPlanningAShrinkIsRefused(t *testing.T) {
+	real := planLabel
+	defer func() { planLabel = real }()
+	planLabel = func(r io.ReaderAt, a disklabel.Area) (disklabel.Growth, error) {
+		g, err := real(r, a)
+		g.NewSize = g.OldSize - 1
+		return g, err
+	}
+	d, f := layout(), newFake()
+	var out bytes.Buffer
+	untouched(t, d, f, options(d, f, &out), &out, "the last partition ends beyond the disk")
 }
 
 // untouched runs o and checks that it refused: one line, no write, no unmount.
