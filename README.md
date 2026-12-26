@@ -274,9 +274,18 @@ The rules, all of which refuse and never guess:
   too large or slow to read in that time is grown by hand. A label extended by
   something else than guest-init is not checked: growfs(8) takes what `a` covers
   beyond the filesystem to be free.
-- growfs(8) has no time limit once started, because killing it can leave the
-  filesystem damaged. The price is that the boot waits for it, however long it
-  takes.
+- guest-init puts no time limit on growfs(8) once started, because killing it
+  can leave the filesystem damaged.
+- The boot waits for guest-init until rc.d's `daemon_timeout` (one hour, or
+  `guest_init_timeout` in `rc.conf.local`). Past that, rc.d reports `timeout`
+  and the boot goes on: later services start and logins open **without the
+  volume**. guest-init and the tools it runs on volumes keep running in the
+  background, and the volume is mounted when they finish; what guest-init then
+  prints no longer reaches the console. A service that needs the volume has to
+  check that it is mounted. Do not reboot or halt while a volume is being grown
+  or formatted: that does stop growfs(8) and newfs(8). A volume not mounted
+  because of a reboot is taken up again at the next boot, within the limits
+  given here.
 - Volumes are mounted by DUID with `rw,nodev,nosuid,noexec`. Every directory
   above the mount point must be a real directory (no symbolic link) owned by
   root and not writable by others; the mount point itself must be empty.

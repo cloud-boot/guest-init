@@ -62,6 +62,7 @@ func (SystemExec) Run(ctx context.Context, stdin, path string, args ...string) (
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	cmd.Env = []string{"PATH=/sbin:/bin:/usr/sbin:/usr/bin", "LC_ALL=C"}
 	cmd.WaitDelay = 10 * time.Second
+	detach(cmd)
 	err := cmd.Run()
 	if err == nil && out.over {
 		err = errors.New("output too long")

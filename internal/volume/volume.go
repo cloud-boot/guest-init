@@ -16,9 +16,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/cloud-boot/hcl2eval/pkg/schema"
@@ -85,6 +87,14 @@ func (m *Manager) run(ctx context.Context, limit time.Duration, stdin, cmd strin
 // Apply handles every volume: one that fails does not stop the others. It
 // returns the mount points that are not mounted, with the errors.
 func (m *Manager) Apply(ctx context.Context, vols []schema.Volume) (failed []string, err error) {
+	// The tools run in their own session (detach) and write to pipes that
+	// guest-init reads: it has to outlive a SIGHUP too, or they would be killed
+	// by SIGPIPE, and nothing would check and mount the filesystem afterwards.
+	// The signal is caught and dropped, not ignored, so that Stop restores it.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
 	var errs []error
 	for _, v := range vols {
 		mounted, err := m.apply(ctx, v)
