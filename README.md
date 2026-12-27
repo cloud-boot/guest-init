@@ -10,13 +10,14 @@ That is the goal; support is not equal yet. Today, on OpenStack:
 
 | System       | Status    | What the code does today |
 |--------------|-----------|--------------------------|
-| OpenBSD      | supported | all the steps below, an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
+| OpenBSD      | supported | all the steps below including [user creation](#creating-a-user), an `rc.d` script, tests on a real OpenBSD 7.9 VM in CI |
 | Ubuntu       | partial   | hostname, host keys, `authorized_keys`, user data; **no `sshd` restart** (the step fails at every boot and `sshd` is not told about the new keys), no systemd unit, default user `root`; unit tests run on `ubuntu-latest`, no boot test |
 | Alpine Linux | partial   | the same Linux code as Ubuntu; **no `sshd` restart**, no OpenRC script, no CI lane on Alpine, not tested |
 | Windows      | targeted  | builds, unit tests run on `windows-latest`; hostname, `authorized_keys` and `sshd` restart are not implemented (see [Platforms](#platforms)) |
 
-Network configuration beyond the system's own DHCP, user creation and package
-installation are not implemented on any system.
+Network configuration beyond the system's own DHCP and package installation are
+not implemented on any system. User creation is implemented on OpenBSD only;
+elsewhere a document that asks for it gets `not supported on this OS`.
 
 ```
 guest-init run [flags]     read the datasource, apply it once per instance
@@ -31,6 +32,8 @@ guest-init version
 2. Applies it, once per instance id (marker under `--state-dir`, default
    `/var/lib/guest-init`):
    - sets the hostname (OpenBSD: `/etc/myname` and the live hostname);
+   - creates the users a document asks for, before their keys and before its
+     files and commands;
    - installs `public_keys` in the login user's `authorized_keys`;
    - regenerates the SSH host keys, restarts `sshd` (OpenBSD only), and prints
      the public keys to the console (see below);
@@ -40,7 +43,7 @@ guest-init version
 Two kinds of step, each with its own marker under
 `<state-dir>/<instance-id>/`:
 
-- **Idempotent steps** (hostname, host keys, `authorized_keys`, and the
+- **Idempotent steps** (hostname, users, host keys, `authorized_keys`, and the
   announcement of the host keys with the `sshd` restart): the marker is written
   after the step succeeded; a failed step is retried at the next boot. The host
   keys are generated once: a failed announcement or `sshd` restart is retried
@@ -68,8 +71,60 @@ The login user is explicit.
 
 Override with `--user NAME`. `meta_data.json` `public_keys` go to that user's
 `~/.ssh/authorized_keys`. A `user` block's `ssh_authorized_keys`
-goes to the user it names. The user must already exist: guest-init does not
-create users (see the roadmap).
+goes to the user it names. That user must already exist, unless its block says
+`create = true`: a misspelled name fails instead of creating an account.
+
+### Creating a user
+
+```hcl
+#guest-init
+user "alice" {
+  create              = true
+  groups              = ["wheel"]     # must exist
+  shell               = "/bin/ksh"    # must be listed in /etc/shells
+  doas                = "nopass"      # or "none", the default
+  ssh_authorized_keys = ["ssh-ed25519 AAAA... me@laptop"]
+}
+```
+
+`groups`, `shell` and `doas` are refused without `create = true`. There is no
+password attribute: the account is created with 13 asterisks in
+[master.passwd(5)](https://man.openbsd.org/master.passwd.5) and is reached by
+key. On OpenBSD:
+
+- [useradd(8)](https://man.openbsd.org/useradd.8) is run with an argv, after
+  guest-init has checked what it does not: a missing group is only a warning
+  there and the shell is not looked at. Names are at most 31 characters,
+  secondary groups at most 14.
+- An account that already exists keeps its uid, home, shell and password; only
+  the missing secondary groups are added. No group is ever removed. An account
+  with uid 0 is refused.
+- **`create = true` also acts on an account that already exists, system
+  accounts such as `daemon` included.** The groups listed are added to it,
+  `doas = "nopass"` gives it root without a password, and the keys of the block
+  are installed for it. Only uid 0 is refused: check the name. No rule is
+  written for an account whose block does not say `doas = "nopass"`, but a group
+  such as `wheel` can carry rights under your own doas.conf.
+- A group bearing the new user's name, with no such user, is refused. A
+  `useradd` that failed half way may leave one behind: remove it before the
+  next boot.
+- `doas = "nopass"` puts `permit nopass "alice"` in one block of
+  [/etc/doas.conf](https://man.openbsd.org/doas.conf.5) delimited by
+  `# BEGIN guest-init` and `# END guest-init`, at the end of the file. Every
+  other line is kept. The last matching rule wins, so **this block overrides an
+  earlier `deny` for the same user**. The new file is root:wheel 0600, checked
+  with `doas -C` before it replaces the old one; a file writable by group or
+  others, or owned by someone else, is not rewritten.
+- The block is rewritten only when a document creates a user: it then holds
+  exactly the users that ask for `nopass`.
+- Removing a `user` block takes effect at the next instance id only, and removes
+  nothing but the `doas` rule: the account and its keys stay. If the new
+  document creates no user at all, the managed block is not rewritten, so its
+  `nopass` rules stay too.
+- Under `--root DIR` no command runs, so no account is created and the keys of
+  an account that would have been are not installed.
+- The step is retried at the next boot until it succeeds. The `file` and `run`
+  blocks run once, at the first boot, even if a user could not be created.
 
 Note: `openbsd` as the OpenBSD default is a convention chosen here, to be
 confirmed against the account that `tools/obimage` creates; pass `--user` if
@@ -157,7 +212,8 @@ run = [
 ```
 
 Schema: `hostname` (string), `locals { NAME = expr }`, `user "NAME" {
-ssh_authorized_keys = [..] }`, `file "ABSOLUTE-PATH" { content, permissions }`,
+ssh_authorized_keys = [..], create, groups = [..], shell, doas }` (see
+[Creating a user](#creating-a-user)), `file "ABSOLUTE-PATH" { content, permissions }`,
 and `run`, a list of argv lists. `run` entries are never passed to a shell.
 Paths must be absolute, without `..` or NUL; the size cap on `content` applies
 after evaluation.
@@ -280,10 +336,12 @@ bounded by it.
   evaluation adds at most 2 x (8 s + 1 s pipe grace) = 18 s to a boot.
   CI runs the tests on a real OpenBSD 7.9 VM (`openbsd` job), where
   RLIMIT_DATA counts anonymous mappings.
+- A created account has no usable password. `doas = "nopass"` gives it root:
+  whoever writes the user data already runs commands as root.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
-  `FuzzOpenImage`) with the corpus committed under `testdata/fuzz`. CI runs
+  `FuzzOpenImage`, `FuzzStripDoasBlock`) with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.
@@ -350,7 +408,7 @@ Service and raw-device support are later steps.
 
 Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
 datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
-files), the Windows implementation, user creation.
+files), the Windows implementation, user creation on Linux and Windows.
 
 ## Development
 

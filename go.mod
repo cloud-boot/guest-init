@@ -3,7 +3,7 @@ module github.com/cloud-boot/guest-init
 go 1.27.5
 
 require (
-	github.com/cloud-boot/hcl2eval v0.1.1
+	github.com/cloud-boot/hcl2eval v0.2.0
 	github.com/go-filesystems/fat32 v0.15.1
 	github.com/go-filesystems/interface v0.6.0
 	github.com/go-filesystems/iso9660 v0.5.3
