@@ -870,7 +870,8 @@ func (a *Agent) installKeys(user string, keys []string) error {
 	// What is read here is copied into a file of the user: it must be theirs
 	// already, not a hard link to (or a rename of) a file only root may read.
 	const name = "/authorized_keys"
-	have, err := sr.ReadVetted(name, 1<<20, openExtra, func(fi fs.FileInfo) error {
+	var have []byte
+	if b, err := sr.ReadVetted(name, 1<<20, openExtra, func(fi fs.FileInfo) error {
 		if err := checkLinks(fi, file); err != nil {
 			return err
 		}
@@ -878,8 +879,9 @@ func (a *Agent) installKeys(user string, keys []string) error {
 			return checkOwner(fi, file, acc.uid)
 		}
 		return nil
-	})
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	}); err == nil {
+		have = b
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	seen := map[string]bool{}
