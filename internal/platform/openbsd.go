@@ -36,6 +36,11 @@ const (
 	doasBegin = "# BEGIN guest-init: managed block, rewritten at first boot"
 	doasEnd   = "# END guest-init"
 	maxEtc    = 1 << 20
+
+	// Programs run as root, by absolute path: what PATH holds does not choose.
+	useraddBin = "/usr/sbin/useradd"
+	usermodBin = "/usr/sbin/usermod"
+	doasBin    = "/usr/bin/doas"
 )
 
 // geteuid is a seam: giving doas.conf to root only happens as root.
@@ -166,11 +171,14 @@ func ensureOpenBSD(ctx context.Context, h Host, a Account) error {
 		if a.Shell != "" && a.Shell != e.shell {
 			h.Logf("user %s: exists with shell %s, which is kept (%s asked)", a.Name, e.shell, a.Shell)
 		}
+		// Said even when nothing changes: keys and doas rules of the document
+		// now apply to an account guest-init did not make.
+		h.Logf("user %s: the account already exists (uid %d): adopted, not created", a.Name, e.uid)
 		missing := missingGroups(gs, e, a)
 		if len(missing) == 0 {
 			return nil
 		}
-		if err := h.Run(ctx, "usermod", "-G", strings.Join(missing, ","), "--", a.Name); err != nil {
+		if err := h.Run(ctx, usermodBin, "-G", strings.Join(missing, ","), "--", a.Name); err != nil {
 			return fmt.Errorf("usermod: %w", err)
 		}
 		return verifyAccount(h, a)
@@ -187,7 +195,7 @@ func ensureOpenBSD(ctx context.Context, h Host, a Account) error {
 	if a.Shell != "" {
 		args = append(args, "-s", a.Shell)
 	}
-	if err := h.Run(ctx, "useradd", append(args, "--", a.Name)...); err != nil {
+	if err := h.Run(ctx, useraddBin, append(args, "--", a.Name)...); err != nil {
 		return fmt.Errorf("useradd: %w", err)
 	}
 	return verifyAccount(h, a)
@@ -216,25 +224,38 @@ func verifyAccount(h Host, a Account) error {
 	return nil
 }
 
+// editedMarker reports whether the line l was meant as a marker of the block.
+func editedMarker(l string) bool {
+	s := strings.TrimSpace(l)
+	ok := strings.HasPrefix(s, "#")
+	// However many # and blanks were typed, between the words too.
+	s = strings.Join(strings.Fields(strings.ToLower(strings.TrimLeft(s, "# \t"))), " ")
+	return ok && (strings.HasPrefix(s, "begin guest-init") || strings.HasPrefix(s, "end guest-init"))
+}
+
 // stripDoasBlock returns conf without the managed block(s). A block that does
 // not end, or begins twice, is refused: removing to the end of the file would
-// lose rules.
+// lose rules. A marker edited by hand is refused too, blanks at its end apart:
+// taken for an ordinary line, it would leave the rules of the old block in force.
 func stripDoasBlock(conf string) (string, error) {
 	var out strings.Builder
 	in := false
-	for _, l := range strings.SplitAfter(conf, "\n") {
-		switch strings.TrimSuffix(l, "\n") {
-		case doasBegin:
+	for i, l := range strings.SplitAfter(conf, "\n") {
+		switch m := strings.TrimRight(l, " \t\r\n"); {
+		case m == doasBegin:
 			if in {
 				return "", fmt.Errorf("%s: the guest-init block begins twice", doasConf)
 			}
 			in = true
 			continue
-		case doasEnd:
-			if in {
-				in = false
-				continue
+		case m == doasEnd:
+			if !in {
+				return "", fmt.Errorf("%s: line %d ends a guest-init block that has not begun", doasConf, i+1)
 			}
+			in = false
+			continue
+		case editedMarker(m):
+			return "", fmt.Errorf("%s: line %d is an edited guest-init marker: restore it as %q or %q, or remove the block", doasConf, i+1, doasBegin, doasEnd)
 		}
 		if !in {
 			out.WriteString(l)
@@ -311,8 +332,8 @@ func doasOpenBSD(ctx context.Context, h Host, names []string) error {
 	if err != nil {
 		return err
 	}
-	if err := h.Run(ctx, "doas", "-C", abs); err != nil {
+	if err := h.Run(ctx, doasBin, "-C", abs); err != nil {
 		return fmt.Errorf("doas -C refuses the new %s, which is left as it was: %w", doasConf, err)
 	}
-	return h.Root.Rename(doasNew, doasConf)
+	return h.Root.Replace(doasNew, doasConf)
 }

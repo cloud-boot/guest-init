@@ -13,7 +13,7 @@ type Files interface {
 	MkdirAll(p string, perm fs.FileMode) error
 	Lstat(p string) (fs.FileInfo, error)
 	Chown(p string, uid, gid int) error
-	Rename(oldp, newp string) error
+	Replace(oldp, newp string) error
 	Remove(p string) error
 	Abs(p string) (string, error)
 }

@@ -84,6 +84,11 @@ func setup(t *testing.T) *env {
 	must(os.WriteFile(filepath.Join(dir, "etc/passwd"), []byte("root:x:0:0::/root:/bin/sh\nopenbsd:x:1000:1000::/home/openbsd:/bin/ksh\n"), 0o644))
 	must(os.WriteFile(filepath.Join(dir, "etc/ssh/ssh_host_ed25519_key"), []byte("BAKED"), 0o600))
 	must(os.WriteFile(filepath.Join(dir, "etc/ssh/ssh_host_ed25519_key.pub"), []byte("ssh-ed25519 BAKED\n"), 0o644))
+	// As root, the account owns its home, as on a real machine: files made here
+	// are root's, and keys go into no home of another.
+	if os.Geteuid() == 0 {
+		must(os.Chown(filepath.Join(dir, "home/openbsd"), 1000, 1000))
+	}
 	r, err := confine.Open(dir)
 	must(err)
 	t.Cleanup(func() { r.Close() })

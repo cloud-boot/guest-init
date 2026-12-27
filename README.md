@@ -98,11 +98,14 @@ key. On OpenBSD:
   secondary groups at most 14.
 - An account that already exists keeps its uid, home, shell and password; only
   the missing secondary groups are added. No group is ever removed. An account
-  with uid 0 is refused.
+  with uid 0 is refused. The adoption is logged.
+- `useradd`, `usermod` and `doas` are run from `/usr/sbin` and `/usr/bin`,
+  whatever `PATH` says.
 - **`create = true` also acts on an account that already exists, system
-  accounts such as `daemon` included.** The groups listed are added to it,
+  accounts included.** The groups listed are added to it,
   `doas = "nopass"` gives it root without a password, and the keys of the block
-  are installed for it. Only uid 0 is refused: check the name. No rule is
+  are installed for it when its home is its own (see [Security](#security)).
+  Only uid 0 is refused: check the name. No rule is
   written for an account whose block does not say `doas = "nopass"`, but a group
   such as `wheel` can carry rights under your own doas.conf.
 - A group bearing the new user's name, with no such user, is refused. A
@@ -114,7 +117,9 @@ key. On OpenBSD:
   other line is kept. The last matching rule wins, so **this block overrides an
   earlier `deny` for the same user**. The new file is root:wheel 0600, checked
   with `doas -C` before it replaces the old one; a file writable by group or
-  others, or owned by someone else, is not rewritten.
+  others, or owned by someone else, is not rewritten. Nor is one whose markers
+  were edited by hand (blanks at the end of a marker apart): restore them or
+  remove the block.
 - The block is rewritten only when a document creates a user: it then holds
   exactly the users that ask for `nopass`.
 - Removing a `user` block takes effect at the next instance id only, and removes
@@ -283,15 +288,22 @@ bounded by it.
   root is the whole system, so "inside the root" is no protection against a
   symlink that points elsewhere in it. What is guaranteed there:
   - `authorized_keys`: no component from the user's home directory down
-    (`~`, `~/.ssh`, `~/.ssh/authorized_keys`) may be a symlink, or the user is
-    refused; a missing home directory is created owned by the user, mode 0755.
-    The home is then opened as its own `os.Root` and the `.ssh` mkdir, read,
-    write and chown all go through it, so a process of that user swapping
-    `~/.ssh` for a link to another directory cannot redirect them.
-  - `file` blocks (and every other path): the final component may not be a
-    symlink; intermediate symlinks are followed as long as they stay inside
-    `--root`. That is not a privilege boundary: user data can already run any
-    command as root, so `file` has the same authority as `run`.
+    (`~`, `~/.ssh`, `~/.ssh/authorized_keys`) may be a symlink. Run as root,
+    the home and `.ssh` must belong to the account (an empty `.ssh` of root is
+    taken over), and `authorized_keys` must be a regular file of the account
+    with a single link; otherwise the user is refused. So an account
+    whose home is another's, such as `daemon` with `/root` on OpenBSD, gets no
+    keys. A missing home is created, owned by the user and 0755, only when
+    every directory above it belongs to root and is not writable by others.
+    Owner and mode are set on the open descriptor, before the file takes its
+    name: nothing is chowned or chmodded by path.
+  - `file` blocks (`write_files`): the final component may not be a symlink.
+    The path is walked one component at a time. A parent symlink is followed,
+    if it stays inside `--root`, only while every directory passed so far,
+    including those the previous links led through, is one root alone can
+    write; from the first directory someone else can write,
+    a parent that is a symlink is refused. More than 32 links are refused.
+  - Other paths are fixed system paths.
 - Evaluating a document is bounded, because it is not covered by that
   argument: a `run` bomb comes after the host keys and the authorized keys and
   runs once, but the document is evaluated first, at every boot. Each `Parse`
