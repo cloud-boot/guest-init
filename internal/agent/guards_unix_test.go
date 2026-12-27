@@ -174,6 +174,49 @@ func TestOpenDirNameTooLong(t *testing.T) {
 	}
 }
 
+func TestOwnershipOfADirectoryThatIsClosed(t *testing.T) {
+	e := setup(t)
+	e.a.Root.Close()
+	for name, f := range map[string]func() error{
+		"onlyRootWrites": func() error { return onlyRootWrites(e.a.Root, "/") },
+		"ownedBy":        func() error { return ownedBy(e.a.Root, "/", 0) },
+	} {
+		if err := noPanic(t, f); err == nil {
+			t.Errorf("%s: no error from a closed directory", name)
+		}
+	}
+}
+
+// The .ssh directory of root that root already owns is accepted as it is: its
+// group is not changed, even when it is empty.
+func TestAdoptSSHDirLeavesTheDirectoryOfRootAsItIs(t *testing.T) {
+	e := setup(t)
+	dir := filepath.Join(e.dir, "ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	group := func() uint32 {
+		fi, err := os.Stat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Sys().(*syscall.Stat_t).Gid
+	}
+	before := group()
+	r, err := e.a.Root.Sub("/ssh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	reportOwner(t, 0, dir)
+	if err := adoptSSHDir(r, "/ssh", 0, int(before)+1); err != nil {
+		t.Errorf("error = %v", err)
+	}
+	if got := group(); got != before {
+		t.Errorf("group = %d, want %d", got, before)
+	}
+}
+
 // Without root, write_files follows a link between directories of the root as
 // any program of this user would: the walk that refuses it is root's alone.
 func TestWriteFileWithoutRootFollowsALink(t *testing.T) {
