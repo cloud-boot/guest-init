@@ -7,7 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
+
+	"github.com/cloud-boot/guest-init/internal/confine"
 )
 
 // noPanic runs f and fails the test, by name, if it panics instead of
@@ -95,6 +100,77 @@ func TestWriteFileAsRootBelowAFile(t *testing.T) {
 	}
 	if got := read(t, f); got != "kept" {
 		t.Errorf("the file now holds %q", got)
+	}
+}
+
+// walk calls openDir on a root whose directory only root can change, so that
+// links are followed, and returns its error.
+func walk(t *testing.T, e *env, dir string) error {
+	t.Helper()
+	reportOwner(t, 0, e.dir)
+	return noPanic(t, func() error {
+		d, err := e.a.openDir(dir, false)
+		if err == nil {
+			d.Close()
+		}
+		return err
+	})
+}
+
+func TestOpenDirOnAClosedRoot(t *testing.T) {
+	e := setup(t)
+	e.a.Root.Close()
+	if err := walk(t, e, "/home"); err == nil {
+		t.Error("no error from a closed root")
+	}
+}
+
+func TestOpenDirRefusesALinkAboveTheRoot(t *testing.T) {
+	e := setup(t)
+	if err := os.Symlink("..", filepath.Join(e.dir, "up")); err != nil {
+		t.Fatal(err)
+	}
+	if err := walk(t, e, "/up"); !errors.Is(err, confine.ErrSymlink) {
+		t.Errorf("error = %v, want a refused link", err)
+	}
+}
+
+// One link more than maxLinks is refused even where the chain does end. It is
+// asked before any loop, which without the bound would never come back.
+func TestOpenDirBoundsAChainOfLinks(t *testing.T) {
+	e := setup(t)
+	to := "home"
+	for i := range maxLinks + 1 {
+		name := "l" + strconv.Itoa(i)
+		if err := os.Symlink(to, filepath.Join(e.dir, name)); err != nil {
+			t.Fatal(err)
+		}
+		to = name
+	}
+	if err := walk(t, e, "/"+to); !errors.Is(err, confine.ErrSymlink) {
+		t.Errorf("error = %v, want a refused link", err)
+	}
+}
+
+// A link that cannot be read is not skipped over.
+func TestOpenDirWhenALinkCannotBeRead(t *testing.T) {
+	e := setup(t)
+	if err := os.Symlink("home", filepath.Join(e.dir, "to")); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("unreadable link")
+	old := readLink
+	readLink = func(*confine.Root, string) (string, error) { return "", cause }
+	t.Cleanup(func() { readLink = old })
+	if err := walk(t, e, "/to"); !errors.Is(err, cause) {
+		t.Errorf("error = %v, want %v", err, cause)
+	}
+}
+
+func TestOpenDirNameTooLong(t *testing.T) {
+	e := setup(t)
+	if err := walk(t, e, "/"+strings.Repeat("n", 4096)); !errors.Is(err, syscall.ENAMETOOLONG) {
+		t.Errorf("error = %v, want name too long", err)
 	}
 }
 

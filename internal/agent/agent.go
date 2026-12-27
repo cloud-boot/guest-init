@@ -1013,7 +1013,7 @@ func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
 		if links++; links > maxLinks {
 			return nil, fmt.Errorf("%w: more than %d links on %s", confine.ErrSymlink, maxLinks, dir)
 		}
-		target, err := cur.Readlink("/" + el)
+		target, err := readLink(cur, "/"+el)
 		if err != nil {
 			return nil, err
 		}
@@ -1037,6 +1037,9 @@ func (a *Agent) openDir(dir string, strict bool) (*confine.Root, error) {
 // beforeOpen is a test seam, called between the look at a directory and its
 // opening, with the path of the directory.
 var beforeOpen func(p string)
+
+// readLink is a test seam over (*confine.Root).Readlink.
+var readLink = (*confine.Root).Readlink
 
 // subDir opens the directory name of r (p in messages), creating it if absent,
 // and refuses a symlink, including one put there while it is being opened.
