@@ -28,6 +28,9 @@ var ErrTooLarge = errors.New("confine: file exceeds the size cap")
 // temporary file is written must not reach another file.
 var afterTempWrite func()
 
+// statFile is a test seam over fstat(2).
+var statFile = (*os.File).Stat
+
 // syncFile and syncDirOf are test seams over fsync(2).
 var (
 	syncFile  = (*os.File).Sync
@@ -166,7 +169,7 @@ func (r *Root) ReadVetted(p string, max int64, flag int, vet func(fs.FileInfo) e
 		return nil, err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
+	fi, err := statFile(f)
 	if err != nil {
 		return nil, err
 	}
