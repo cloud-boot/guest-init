@@ -4,6 +4,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/fstest"
 
 	"github.com/cloud-boot/guest-init/internal/confine"
 )
@@ -236,5 +238,20 @@ func TestWriteFileWithoutRootFollowsALink(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(e.dir, "real/x")); got != "new" {
 		t.Errorf("real/x holds %q", got)
+	}
+}
+
+func TestFileOwnerWithoutAStat(t *testing.T) {
+	fi, err := fstest.MapFS{"f": {}}.Stat("f")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := noPanic(t, func() error {
+		if uid, ok := fileOwner(fi); ok {
+			return fmt.Errorf("uid %d read from no stat", uid)
+		}
+		return nil
+	}); err != nil {
+		t.Error(err)
 	}
 }
