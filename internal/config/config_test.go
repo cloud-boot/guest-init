@@ -257,6 +257,15 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+// TestVolumeBlocksRefusedUntilMounted holds hcl2eval back. From v0.3.0 the
+// schema accepts volume blocks, and nothing in this agent mounts one: with that
+// version alone the block would be dropped without a word, and files meant for
+// the data disk would land on the system disk. The change that mounts volumes
+// replaces this test.
+func TestVolumeBlocksRefusedUntilMounted(t *testing.T) {
+	mustRefuse(t, hdr+"volume \"data\" {\n  size  = \"20G\"\n  mount = \"/data\"\n}\n", "Unsupported block type")
+}
+
 func TestLegacyCloudConfigRefused(t *testing.T) {
 	for _, in := range []string{"#cloud-config\nhostname: a\n", "#cloud-config\r\n", "#cloud-config  \nx: 1"} {
 		_, err := Parse([]byte(in), inst())
