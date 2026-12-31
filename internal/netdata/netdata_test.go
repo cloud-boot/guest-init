@@ -277,13 +277,20 @@ func TestParseDropsLinkLocalDNS(t *testing.T) {
 	}
 
 	// Dropped resolvers do not take the place of usable ones, and stay bounded.
+	// Going over the cap is reported: those are not in DroppedDNS. static4
+	// brings no link-local resolver of its own.
 	var many []string
 	for i := range MaxDNS + 4 {
 		many = append(many, fmt.Sprintf("fe80::%x", i+1))
 	}
-	c, err = Parse(services(append(many, "10.9.0.1")...))
-	if err != nil || len(c.DroppedDNS) != MaxDNS || !slices.Contains(c.DNS, netip.MustParseAddr("10.9.0.1")) {
-		t.Errorf("many: %v %+v", err, c)
+	for _, n := range []int{MaxDNS, MaxDNS + 1, MaxDNS + 4} {
+		c, err = Parse(services(append(many[:n:n], "10.9.0.1")...))
+		if err != nil || len(c.DroppedDNS) != MaxDNS || !slices.Contains(c.DNS, netip.MustParseAddr("10.9.0.1")) {
+			t.Fatalf("%d: %v %+v", n, err, c)
+		}
+		if c.MoreDroppedDNS != (n > MaxDNS) {
+			t.Errorf("%d: MoreDroppedDNS %v", n, c.MoreDroppedDNS)
+		}
 	}
 }
 

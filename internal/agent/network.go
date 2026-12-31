@@ -64,6 +64,9 @@ func (a *Agent) network(ctx context.Context, d *datasource.Data) error {
 	for _, s := range c.DroppedDNS {
 		a.logf("network: warning: DNS server %q is an IPv6 link-local address, which needs an interface: not used%s", s, rest)
 	}
+	if c.MoreDroppedDNS {
+		a.logf("network: warning: more than %d IPv6 link-local DNS servers: the others are not used either", netdata.MaxDNS)
+	}
 	ops := a.Platform.Network
 	if ops == nil {
 		if c.HasStatic() {

@@ -236,7 +236,7 @@ Limits:
 - a static IPv6 link-local address is refused: the kernel assigns it;
 - an IPv6 link-local DNS server is left out with a warning (it needs an
   interface), and the rest of the document is applied, even if no DNS server
-  remains;
+  remains. At most 16 are named; if there are more, one further warning says so;
 - a link-local address whose bytes 2-3 are not zero is refused (the kernel
   keeps the interface index there).
 
