@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -28,6 +29,12 @@ func (netKernel) Interfaces() ([]ifnet.Interface, error) {
 }
 
 func netSetup(t *testing.T) *env {
+	t.Helper()
+	// The network step runs on OpenBSD, and looks for hostname.<lladdr>:
+	// Windows cannot name a file with colons.
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot name /etc/hostname.<lladdr>")
+	}
 	e := setup(t)
 	e.a.Platform.Network = &platform.NetworkOps{
 		Open: func() (platform.Kernel, error) { return netKernel{}, nil },

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -429,6 +430,12 @@ func (f *fakeNet) ops() *platform.NetworkOps {
 }
 
 func emptyNet(t *testing.T) *fakeNet {
+	t.Helper()
+	// The code under test runs on OpenBSD, and looks for hostname.<lladdr>:
+	// Windows cannot name a file with colons.
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows cannot name /etc/hostname.<lladdr>")
+	}
 	return &fakeNet{t: t, dir: t.TempDir(), withdraw: map[string]bool{}}
 }
 
