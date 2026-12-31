@@ -318,6 +318,8 @@ type Agent struct {
 	Console  io.Writer // fingerprints and the host key block
 	Live     bool      // Root is the running system: set hostname, restart sshd
 	Timeout  time.Duration
+	// NetworkOff leaves network_data.json unapplied (--network off).
+	NetworkOff bool
 
 	// betweenChecks is a test seam, called in installKeys after the directories
 	// are created and before the second symlink check: the window a racing
@@ -358,7 +360,11 @@ func (a *Agent) done(id, action string) bool {
 }
 
 func (a *Agent) mark(id, action string) error {
-	return a.Root.WriteFile(path.Join(a.state(), id, action), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	note := time.Now().UTC().Format(time.RFC3339)
+	if !a.NetworkOff {
+		note += " " + networkAware
+	}
+	return a.Root.WriteFile(path.Join(a.state(), id, action), []byte(note+"\n"), 0o600)
 }
 
 // failedNote caps what is kept of an error in a failure record.
@@ -473,6 +479,9 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 			}
 		}
 		err := fn()
+		if !once && errors.Is(err, platform.ErrDeferred) {
+			return false // not an error and not marked: the next boot runs it
+		}
 		if once {
 			// The step returned: whatever happened is recorded below.
 			if rerr := a.Root.Remove(a.runningPath(id, name)); rerr != nil {
@@ -511,6 +520,7 @@ func (a *Agent) Apply(ctx context.Context, d *datasource.Data) error {
 		}
 		step("config", true, func() error { return ccErr })
 	}
+	a.networkStep(ctx, d, step)
 	step("hostname", false, func() error { return a.hostname(d, cc) })
 	// Keys are generated once; announcing them and restarting sshd is a separate
 	// action, retried alone, so a failed restart never regenerates the keys.

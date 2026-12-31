@@ -13,6 +13,7 @@ func current() Platform {
 		HostnameFile: "/etc/myname",
 		DefaultUser:  "openbsd",
 		Users:        OpenBSDUsers(),
+		Network:      OpenBSDNetwork(),
 		// Block (not raw) devices: they accept the unaligned reads the
 		// filesystem drivers make. sd0 is the system disk and is skipped.
 		ConfigDriveDevices: []string{"/dev/cd0c", "/dev/cd1c", "/dev/sd1c", "/dev/sd2c", "/dev/sd3c"},

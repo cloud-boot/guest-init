@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"links\":[{\"id\":\"a\",\"type\":\"phy\",\"ethernet_mac_address\":\"fa:16:3e:00:00:01\"}],\"networks\":[{\"type\":\"ipv6\",\"link\":\"a\",\"ip_address\":\"fe80::5\",\"netmask\":\"ffff:ffff:ffff:ffff::\"}]}")

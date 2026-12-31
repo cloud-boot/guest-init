@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cloud-boot/guest-init/internal/netdata"
 	fat32 "github.com/go-filesystems/fat32"
 	"github.com/go-filesystems/iso9660"
 )
@@ -59,6 +60,43 @@ func TestMissingUserDataIsNone(t *testing.T) {
 	d, err := fast(s.URL).Fetch(context.Background())
 	if err != nil || len(d.UserData) != 0 {
 		t.Fatalf("%v %+v", err, d)
+	}
+}
+
+// network_data.json is optional, and failing to get it must not lose the
+// user_data and keys: the error travels to the network step.
+func TestNetworkData(t *testing.T) {
+	for _, c := range []struct {
+		name, body string
+		status     int
+		err        bool
+	}{
+		{"served", `{"links":[]}`, http.StatusOK, false},
+		{"absent", "", http.StatusNotFound, false},
+		{"failing", "", http.StatusInternalServerError, true},
+		{"too large", strings.Repeat(" ", netdata.MaxBody+1), http.StatusOK, true},
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/openstack", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "2018-08-27\n") })
+		mux.HandleFunc("/openstack/2018-08-27/meta_data.json", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, meta) })
+		mux.HandleFunc("/openstack/2018-08-27/user_data", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "#!/bin/sh\n") })
+		mux.HandleFunc("/openstack/2018-08-27/network_data.json", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			fmt.Fprint(w, c.body)
+		})
+		s := httptest.NewServer(mux)
+		d, err := fast(s.URL).Fetch(context.Background())
+		s.Close()
+		if err != nil || len(d.UserData) == 0 {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		want := ""
+		if c.status == http.StatusOK && !c.err {
+			want = c.body
+		}
+		if (d.NetworkErr != nil) != c.err || string(d.NetworkData) != want {
+			t.Errorf("%s: %q %v", c.name, d.NetworkData, d.NetworkErr)
+		}
 	}
 }
 

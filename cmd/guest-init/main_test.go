@@ -66,6 +66,9 @@ func TestBadFlags(t *testing.T) {
 	if _, _, err := exec(t, "run", "--datasource", "bogus", "--root", t.TempDir()); err == nil {
 		t.Error("bogus datasource accepted")
 	}
+	if _, _, err := exec(t, "run", "--network", "static", "--root", t.TempDir()); err == nil || !strings.Contains(err.Error(), "--network") {
+		t.Error("unknown --network accepted", err)
+	}
 	if _, _, err := exec(t, "nope"); err == nil {
 		t.Error("unknown subcommand accepted")
 	}

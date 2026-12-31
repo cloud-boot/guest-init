@@ -8,6 +8,14 @@ import (
 	"syscall"
 )
 
+// fileIDs are the owner and group of the file fi describes, -1 where unknown.
+func fileIDs(fi fs.FileInfo) (uid, gid int) {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		return int(st.Uid), int(st.Gid)
+	}
+	return -1, -1
+}
+
 // vetOwner requires p (described by fi) to belong to the effective user, root
 // on a live system, and to be writable by nobody else.
 func vetOwner(fi fs.FileInfo, p string) error {

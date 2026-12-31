@@ -15,9 +15,10 @@ That is the goal; support is not equal yet. Today, on OpenStack:
 | Alpine Linux | partial   | the same Linux code as Ubuntu; **no `sshd` restart**, no OpenRC script, no CI lane on Alpine, not tested |
 | Windows      | targeted  | builds, unit tests run on `windows-latest`; hostname, `authorized_keys` and `sshd` restart are not implemented (see [Platforms](#platforms)) |
 
-Network configuration beyond the system's own DHCP and package installation are
-not implemented on any system. User creation is implemented on OpenBSD only;
-elsewhere a document that asks for it gets `not supported on this OS`.
+[Static networking](#static-networking-openbsd) from `network_data.json` and
+user creation are implemented on OpenBSD only; elsewhere a document that asks
+for a user gets `not supported on this OS`. Package installation is not
+implemented on any system.
 
 ```
 guest-init run [flags]     read the datasource, apply it once per instance
@@ -31,6 +32,7 @@ guest-init version
    (`http://169.254.169.254`).
 2. Applies it, once per instance id (marker under `--state-dir`, default
    `/var/lib/guest-init`):
+   - first, configures the [network](#static-networking-openbsd) (OpenBSD only);
    - sets the hostname (OpenBSD: `/etc/myname` and the live hostname);
    - creates the users a document asks for, before their keys and before its
      files and commands;
@@ -166,15 +168,77 @@ service. `configdrive` and `metadata` force one.
   and Joliet) and fat32. No mount is needed. `--config-drive-dev PATH`
   (repeatable) names devices to probe; `--config-drive-dir DIR` reads an
   already mounted drive. Layout: `openstack/latest/meta_data.json`,
-  `openstack/latest/user_data`.
-- **Metadata service**: `GET /openstack/latest/meta_data.json` and `user_data`
-  with `--request-timeout`, `--retries`, no redirects, and a size cap.
+  `openstack/latest/user_data`, `openstack/latest/network_data.json`.
+- **Metadata service**: `GET /openstack/latest/meta_data.json`, `user_data` and
+  `network_data.json`, with `--request-timeout`, `--retries`, no redirects, and a size cap.
 - **Instance id**: `meta_data.json` `uuid`, which Nova sets from
   `instance.uuid` in `InstanceMetadata._metadata_as_json`
   (`nova/api/metadata/base.py`). The id is validated (no separators, no `..`)
   because it names a marker file.
 
 The `Datasource` interface is small; EC2 and NoCloud are follow-ups.
+
+## Static networking (OpenBSD)
+
+With `--network auto` (the default), guest-init turns Nova's
+`network_data.json` into the files OpenBSD reads itself at boot:
+`/etc/hostname.<if>`, `/etc/mygate` and the `nameserver` lines of
+`/etc/resolv.conf`. It handles static IPv4 and IPv6 addresses, DHCP and SLAAC,
+MTU, extra routes and VLANs. `--network off` disables the step.
+
+- Only OpenBSD 7.9 and 8.0, whose kernel structures are checked. On any other
+  release nothing is written or changed, and the other steps run.
+  - A document that only asks for DHCP or SLAAC logs a line naming the release;
+    the step succeeds and is done.
+  - One that also gives an MTU or DNS servers logs a warning naming them. This is
+    no failure, but the step is not done: they are applied at the first boot on a
+    supported release.
+  - One with static addresses, routes or VLANs makes the step fail, and is
+    applied once the system runs a supported release.
+- A subnet without DHCP needs the **config drive**: the metadata service is not
+  reachable before the network is up.
+- It runs once per instance id. An instance that an older guest-init already set
+  up is left alone on upgrade.
+- When the files already describe the document (the usual DHCP image), nothing
+  is written and nothing is run.
+- The whole document is checked first. A MAC address that matches no interface,
+  or several, or an existing `/etc/hostname.<lladdr>` for one of them, refuses
+  everything. Interfaces the document does not name are left alone.
+- The running system is configured by asking the kernel directly (ioctls and
+  the routing socket); `ifconfig`, `route` and `netstart` are not run. Where
+  autoconfiguration is turned off, the step first waits (30 s at most) for
+  `dhcpleased` or `slaacd` to withdraw its address, then adds the static ones.
+- Addresses, autoconfiguration flags and routes are then verified, and watched
+  for a few seconds. On failure the previous files and the previous running
+  state are put back. Backups of the replaced files stay in
+  `<state-dir>/<instance-id>/network.backup/`. A failure does not stop the other
+  steps and is retried at the next boot.
+- `/etc/hostname.<if>` of a named interface is rewritten whole: lines written by
+  hand are dropped. An address set by hand stays on the running interface and is
+  gone at the next reboot.
+- The read-back after a restore does not compare multicast or non-static routes,
+  or leases, and does not await IPv6 duplicate address detection.
+- A restore removes every IPv6 link-local address that was not there before,
+  including one added by hand while the step was running.
+- File contents are printed again from parsed values; no string of the document
+  is copied, because netstart evaluates these files as root.
+
+Limits:
+
+- bonds are refused;
+- no DHCPv6 client: `ipv6_dhcp` and `dhcpv6-stateful` networks get
+  `inet6 autoconf` and a warning;
+- one default route per family (the first); OpenBSD ignores `/etc/mygate` for a
+  family that also uses autoconfiguration;
+- a gateway must be inside its network's prefix, or IPv6 link-local: a `/32`
+  address with an off-link gateway is refused;
+- static routes of DHCP and SLAAC networks are ignored;
+- a static IPv6 link-local address is refused: the kernel assigns it;
+- an IPv6 link-local DNS server is left out with a warning (it needs an
+  interface), and the rest of the document is applied, even if no DNS server
+  remains;
+- a link-local address whose bytes 2-3 are not zero is refused (the kernel
+  keeps the interface index there).
 
 ## The `#guest-init` document (HCL2)
 
@@ -306,7 +370,9 @@ bounded by it.
   - Other paths are fixed system paths.
 - Evaluating a document is bounded, because it is not covered by that
   argument: a `run` bomb comes after the host keys and the authorized keys and
-  runs once, but the document is evaluated first, at every boot. Each `Parse`
+  runs once, but the document is evaluated before them: at the first boot, and
+  at later boots while the hostname, users, authorized keys or config step is
+  not done. Each `Parse`
   has one evaluation budget of 16 MiB: every value evaluation produces (a
   template part, a local, a collection element, a function result, one
   iteration of a `for`) is charged its size plus 256 bytes, and past the total
@@ -353,7 +419,7 @@ bounded by it.
 - Metadata values are never interpolated into a shell command; hostnames and
   user names are validated.
 - Parsers are fuzzed (`FuzzParse`, `FuzzParseMeta`,
-  `FuzzOpenImage`, `FuzzStripDoasBlock`) with the corpus committed under `testdata/fuzz`. CI runs
+  `FuzzOpenImage`, `FuzzStripDoasBlock`, `FuzzRender`) with the corpus committed under `testdata/fuzz`. CI runs
   `govulncheck`, `go test -race` and a cross-build matrix.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.
@@ -394,7 +460,8 @@ instance generates its own keys and runs once.
 
 `--root` (default `/`), `--user`, `--datasource`, `--metadata-url`,
 `--config-drive-dir`, `--config-drive-dev`, `--state-dir`, `--console`,
-`--request-timeout`, `--retries`, `--exec-timeout`.
+`--request-timeout`, `--retries`, `--exec-timeout`, `--network` (`auto` or
+`off`).
 
 ## Platforms
 
@@ -418,7 +485,7 @@ Service and raw-device support are later steps.
 
 ## Roadmap
 
-Not in v0: growfs, network configuration beyond DHCP, EC2 and NoCloud
+Not in v0: growfs, static networking outside OpenBSD, bonds, EC2 and NoCloud
 datasources, `vendor_data`, the missing Linux pieces (`sshd` restart, service
 files), the Windows implementation, user creation on Linux and Windows.
 

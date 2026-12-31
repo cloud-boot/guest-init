@@ -19,6 +19,8 @@ github.com/go-filesystems/iso9660 v0.5.3 h1:TnW90Bx+fhswEGgQmOHbGm9CZ15PvEA/LFwt
 github.com/go-filesystems/iso9660 v0.5.3/go.mod h1:BHpYtSvodZA9CJVVw0874+DDBUQ9UGhOIzzHMznY3/0=
 github.com/go-filesystems/kerneljudge v0.4.1 h1:sw9+05B0zD0PXiNCUZGOUcpepgEyJ0DcWC6IZcaDYJY=
 github.com/go-filesystems/kerneljudge v0.4.1/go.mod h1:lAAzT+kVX3EKU4dthiH8aXCokEuKu3oSvuHEtUc9Ajc=
+github.com/go-openbsd/kernel v0.1.0 h1:Pt10+UVqkQzAHVCaVWx5z+eFA6M5eR7oeI1+/NcRpno=
+github.com/go-openbsd/kernel v0.1.0/go.mod h1:YDWSsJhtYI73dYQcepUFhug2lp6E+8hpEtVkFOZG17k=
 github.com/go-test/deep v1.0.3 h1:ZrJSEWsXzPOxaZnFteGEfooLba+ju3FYIbOrS+rQd68=
 github.com/go-test/deep v1.0.3/go.mod h1:wGDj63lr65AM2AQyKZd/NYHGb0R+1RLqB8NKt3aSFNA=
 github.com/go-volumes/gpt v0.3.0 h1:ZA33VVlmlkA47fFY+BkFylsufqq1TBoASIuBmri+xsw=
@@ -49,6 +51,8 @@ golang.org/x/mod v0.37.0 h1:vF1DjpVEshcIqoEaauuHebaLk1O1forxjxBaVn884JQ=
 golang.org/x/mod v0.37.0/go.mod h1:m8S8VeM9r4dzDwjrKO0a1sZP3YjeMamRRlD+fmR2Q/0=
 golang.org/x/sync v0.21.0 h1:HLII4xRRTtCRkxYp4HNFF0Js/Og6q2i++KXbg0gHCwM=
 golang.org/x/sync v0.21.0/go.mod h1:9xrNwdLfx4jkKbNva9FpL6vEN7evnE43NNNJQ2LF3+0=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/text v0.39.0 h1:UbZz4pLOvn600D6Oh6GGEI6VAmndrEBLv8/6BEXzyus=
 golang.org/x/text v0.39.0/go.mod h1:3UwRclnC2g0TU9x8PZiyfOajCd1zaUNHF9cvqcQZ+ZM=
 golang.org/x/tools v0.47.0 h1:7Kn5x/d1svx/PzryTsqeoZN4TZwqeH5pGWjefhLi/1Q=
