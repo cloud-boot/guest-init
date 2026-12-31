@@ -26,6 +26,8 @@ type Platform struct {
 	RestartSSHD func(ctx context.Context, run func(ctx context.Context, name string, args ...string) error) error
 	// Users creates accounts; nil where that is not implemented.
 	Users *UserOps
+	// Network configures static networking; nil where that is not implemented.
+	Network *NetworkOps
 }
 
 // Current returns the platform of the running GOOS.

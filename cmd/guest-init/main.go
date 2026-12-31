@@ -42,6 +42,7 @@ type options struct {
 	devices                                                      []string
 	timeout, scriptTimeout                                       time.Duration
 	retries                                                      int
+	network                                                      string
 }
 
 // RootCmd returns the top-level command.
@@ -85,6 +86,8 @@ func runCmd() *cobra.Command {
 then applies it: hostname, SSH host keys (regenerated once per instance and
 printed on the console), authorized_keys of the login user, a #! user-data
 script or a #guest-init HCL2 document (hostname, user, file, run; see the README).
+Static networking from network_data.json is configured first, on OpenBSD
+(--network off leaves it alone).
 
 Every action is recorded under <state-dir>/<instance-id>/ and not repeated on
 the next boot; a new instance id runs everything again. With --root other than
@@ -106,6 +109,7 @@ the next boot; a new instance id runs everything again. With --root other than
 	f.DurationVar(&o.timeout, "request-timeout", 5*time.Second, "metadata service per-request timeout")
 	f.IntVar(&o.retries, "retries", 5, "metadata service retries per request")
 	f.DurationVar(&o.scriptTimeout, "exec-timeout", 10*time.Minute, "limit for each script or run command")
+	f.StringVar(&o.network, "network", "auto", "auto (apply network_data.json, once per instance) or off")
 	return cmd
 }
 
@@ -145,6 +149,9 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 	default:
 		return fmt.Errorf("unknown --datasource %q", o.source)
 	}
+	if o.network != "auto" && o.network != "off" {
+		return fmt.Errorf("unknown --network %q", o.network)
+	}
 	var data *datasource.Data
 	var errs []error
 	for _, s := range srcs {
@@ -182,6 +189,7 @@ func run(cmd *cobra.Command, o *options, p platform.Platform) error {
 	a := &agent.Agent{
 		Root: r, Platform: p, StateDir: o.stateDir, User: o.user,
 		Runner: runner, Out: out, Console: console, Live: live, Timeout: o.scriptTimeout,
+		NetworkOff: o.network == "off",
 	}
 	return a.Apply(ctx, data)
 }

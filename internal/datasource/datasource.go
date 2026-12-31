@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/cloud-boot/guest-init/internal/netdata"
 )
 
 // Size caps. meta_data.json carries user supplied "meta" and key material, so
@@ -66,6 +68,10 @@ type Data struct {
 	Version  string
 	Meta     Meta
 	UserData []byte // nil when the instance has none
+	// NetworkData is network_data.json, nil when there is none. A failure to
+	// read it is kept in NetworkErr: it costs the network step, not the rest.
+	NetworkData []byte
+	NetworkErr  error
 }
 
 // InstanceID returns the identifier the per-instance marker is keyed on.
@@ -154,7 +160,16 @@ func load(ctx context.Context, name string, t transport) (*Data, error) {
 		case err != nil:
 			return nil, fmt.Errorf("%s: version %s: user_data: %w", name, v, err)
 		}
-		return &Data{Source: name, Version: v, Meta: *meta, UserData: ud}, nil
+		d := &Data{Source: name, Version: v, Meta: *meta, UserData: ud}
+		nd, err := t.Get(ctx, v, "network_data.json", netdata.MaxBody)
+		switch {
+		case errors.Is(err, ErrNotFound):
+		case err != nil:
+			d.NetworkErr = fmt.Errorf("%s: version %s: network_data.json: %w", name, v, err)
+		default:
+			d.NetworkData = nd
+		}
+		return d, nil
 	}
 	return nil, fmt.Errorf("%s: %w", name, errors.Join(errs...))
 }

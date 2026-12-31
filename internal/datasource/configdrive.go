@@ -72,7 +72,27 @@ func fetchDevice(ctx context.Context, name, dev string) (*Data, error) {
 	if err != nil {
 		return nil, err
 	}
-	return OpenImage(ctx, name, f, size)
+	st, err := statDevice(f)
+	if err != nil {
+		return nil, err
+	}
+	return OpenImage(ctx, name, f, driveSize(size, st.Mode()))
+}
+
+// statDevice is a variable so a test can make it fail: an open file cannot be
+// made to refuse fstat from outside.
+var statDevice = (*os.File).Stat
+
+// maxDriveSize bounds a device that does not tell its size.
+const maxDriveSize = 1 << 30
+
+// driveSize corrects the size found by seeking: OpenBSD answers 0 for a disk
+// device, which would hide every config drive. Reads past the real end fail.
+func driveSize(size int64, mode fs.FileMode) int64 {
+	if size == 0 && mode&fs.ModeDevice != 0 {
+		return maxDriveSize
+	}
+	return size
 }
 
 // OpenImage detects an iso9660 or FAT volume labelled config-2 in r and loads
