@@ -187,9 +187,9 @@ With `--network auto` (the default), guest-init turns Nova's
 MTU, extra routes and VLANs. `--network off` disables the step.
 
 Only OpenBSD applies it. Other systems still read and check the document, and
-change nothing: a document the parser refuses (a bond, for one) is logged and the
-step succeeds; one with static addresses logs that this is not supported. A
-document that cannot be read or fetched still fails the step there.
+change nothing: a document that cannot be read or fetched, or that the parser
+refuses (a bond, for one), is logged and the step succeeds; one with static
+addresses logs that this is not supported.
 
 - Only OpenBSD 7.9 and 8.0, whose kernel structures are checked. On any other
   release nothing is written or changed, and the other steps run.

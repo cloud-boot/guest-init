@@ -260,27 +260,38 @@ func TestNetworkRetriedWhenItsRecordFails(t *testing.T) {
 	}
 }
 
-// A document the parser refuses fails the step only where it would be applied.
-// Nothing here names a file Windows cannot, so this runs everywhere.
-func TestNetworkRefusedDocumentByPlatform(t *testing.T) {
+// A document that cannot be used, refused by the parser or not read at all,
+// fails the step only where it would be applied. Nothing here names a file
+// Windows cannot, so this runs everywhere.
+func TestNetworkUnusableDocumentByPlatform(t *testing.T) {
 	const bond = `{"links":[{"id":"bond0","type":"bond","ethernet_mac_address":"fa:16:3e:00:00:01"}],"networks":[]}`
-	e := setup(t)
-	if err := e.a.Apply(context.Background(), netData("id-1", bond)); err != nil || !e.a.done("id-1", "network") {
-		t.Errorf("no network support: err %v, done %v", err, e.a.done("id-1", "network"))
-	}
-	if !strings.Contains(e.out.String(), "bonds are not supported; static networking is not supported on test") {
-		t.Errorf("no network support: log %q", e.out)
-	}
-	e = setup(t)
-	e.a.Platform.Network = &platform.NetworkOps{
-		Open: func() (platform.Kernel, error) {
-			t.Error("kernel opened for a refused document")
-			return netKernel{}, nil
-		},
-	}
-	err := e.a.Apply(context.Background(), netData("id-1", bond))
-	if err == nil || !strings.Contains(err.Error(), "bonds are not supported") || e.a.done("id-1", "network") {
-		t.Errorf("network support: err %v, done %v", err, e.a.done("id-1", "network"))
+	unread := data("id-1", "")
+	unread.NetworkErr = errors.New("fetch failed")
+	for name, c := range map[string]struct {
+		d    *datasource.Data
+		want string
+	}{
+		"refused": {netData("id-1", bond), "bonds are not supported"},
+		"unread":  {unread, "fetch failed"},
+	} {
+		e := setup(t)
+		if err := e.a.Apply(context.Background(), c.d); err != nil || !e.a.done("id-1", "network") {
+			t.Errorf("%s, no network support: err %v, done %v", name, err, e.a.done("id-1", "network"))
+		}
+		if !strings.Contains(e.out.String(), c.want+"; static networking is not supported on test") {
+			t.Errorf("%s, no network support: log %q", name, e.out)
+		}
+		e = setup(t)
+		e.a.Platform.Network = &platform.NetworkOps{
+			Open: func() (platform.Kernel, error) {
+				t.Errorf("%s: kernel opened", name)
+				return netKernel{}, nil
+			},
+		}
+		err := e.a.Apply(context.Background(), c.d)
+		if err == nil || !strings.Contains(err.Error(), c.want) || e.a.done("id-1", "network") {
+			t.Errorf("%s, network support: err %v, done %v", name, err, e.a.done("id-1", "network"))
+		}
 	}
 }
 
