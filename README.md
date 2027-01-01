@@ -429,6 +429,39 @@ bounded by it.
 - `--root DIR` (anything but `/`) makes a dry run: files are written under DIR
   and no command is executed.
 
+## Tried on OpenStack
+
+guest-init v0.3.0 was tried on an OpenStack cloud (Nova with KVM) with OpenBSD
+8.0 amd64 (GENERIC.MP).
+
+With what the cloud itself provided:
+
+- DHCP, with the metadata service;
+- the config drive, presented as a CD (`cd0`);
+- a second network interface;
+- the same state after a reboot.
+
+With a hand-written config-drive document, not one Nova produced:
+
+- a static address, a route, an MTU and `--network off`;
+- a VLAN interface: configuration only, no traffic went over it;
+- a failed change rolled back, then retried;
+- a gateway outside its network's prefix refused.
+
+A local KVM stand-in also covered VLAN, MTU, rollback and `--network off`, and
+is the only place where static addresses were mixed with SLAAC.
+
+Not tested: a real static subnet without DHCP, IPv6 or SLAAC on a cloud, SSH
+login, Linux or Windows instances.
+
+### Disk bus for OpenBSD images
+
+Set the image properties `hw_scsi_model=virtio-scsi` and `hw_disk_bus=scsi`.
+With them, OpenBSD sees the full UUID of an attached volume as its disk serial;
+with virtio-blk it sees no serial. With virtio-blk and a volume attached at
+creation, the first boot hung after `softraid0` in 2 of 2 tries, and a hard
+reboot booted. The cause is unknown; the hang happens before guest-init runs.
+
 ## Install on OpenBSD
 
 ```
