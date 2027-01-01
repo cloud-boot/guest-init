@@ -186,6 +186,11 @@ With `--network auto` (the default), guest-init turns Nova's
 `/etc/resolv.conf`. It handles static IPv4 and IPv6 addresses, DHCP and SLAAC,
 MTU, extra routes and VLANs. `--network off` disables the step.
 
+Only OpenBSD applies it. Other systems still read and check the document, and
+change nothing: a document that cannot be read or fetched, or that the parser
+refuses (a bond, for one), is logged and the step succeeds; one with static
+addresses logs that this is not supported.
+
 - Only OpenBSD 7.9 and 8.0, whose kernel structures are checked. On any other
   release nothing is written or changed, and the other steps run.
   - A document that only asks for DHCP or SLAAC logs a line naming the release;
@@ -236,7 +241,7 @@ Limits:
 - a static IPv6 link-local address is refused: the kernel assigns it;
 - an IPv6 link-local DNS server is left out with a warning (it needs an
   interface), and the rest of the document is applied, even if no DNS server
-  remains;
+  remains. At most 16 are named; if there are more, one further warning says so;
 - a link-local address whose bytes 2-3 are not zero is refused (the kernel
   keeps the interface index there).
 

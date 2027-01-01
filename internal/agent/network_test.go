@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/cloud-boot/guest-init/internal/datasource"
+	"github.com/cloud-boot/guest-init/internal/netdata"
 	"github.com/cloud-boot/guest-init/internal/platform"
 	"github.com/go-openbsd/kernel/ifnet"
 )
@@ -90,6 +91,55 @@ func TestNetworkLinkLocalDNS(t *testing.T) {
 		resolv, err := os.ReadFile(filepath.Join(e.dir, "etc/resolv.conf"))
 		if strings.Contains(string(resolv), "fe80") || strings.Contains(string(resolv), "10.0.0.53") != c.remains || (err != nil && c.remains) {
 			t.Errorf("%s: resolv.conf %q %v", name, resolv, err)
+		}
+	}
+}
+
+// Link-local resolvers over the parser's cap are not named one by one, but
+// they are not left out in silence either.
+func TestNetworkTooManyLinkLocalDNS(t *testing.T) {
+	for _, n := range []int{netdata.MaxDNS, netdata.MaxDNS + 1} {
+		var s []string
+		for i := range n {
+			s = append(s, fmt.Sprintf(`{"type":"dns","address":"fe80::%x"}`, i+1))
+		}
+		e := netSetup(t)
+		doc := strings.TrimSuffix(netDoc, "}") + `,"services":[` + strings.Join(s, ",") + `]}`
+		if err := e.a.Apply(context.Background(), netData("id-1", doc)); err != nil || !e.hostnameIf() {
+			t.Fatalf("%d: not applied: %v", n, err)
+		}
+		want := 0
+		if n > netdata.MaxDNS {
+			want = 1
+		}
+		if got := strings.Count(e.out.String(), "network: warning: more than 16 IPv6 link-local DNS servers"); got != want {
+			t.Errorf("%d: log %q", n, e.out)
+		}
+	}
+}
+
+// A document with nothing in it is a step done with nothing to do: no kernel is
+// asked and no file written.
+func TestNetworkNothingToDo(t *testing.T) {
+	for _, doc := range []string{`{}`, `null`} {
+		e := netSetup(t)
+		e.a.Platform.Network = &platform.NetworkOps{
+			Open: func() (platform.Kernel, error) {
+				t.Errorf("%s: kernel opened", doc)
+				return netKernel{}, nil
+			},
+		}
+		err := func() (err error) {
+			// Fail here, by name, if the nil configuration is ever used.
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			return e.a.Apply(context.Background(), netData("id-1", doc))
+		}()
+		if err != nil || e.hostnameIf() || !e.a.done("id-1", "network") {
+			t.Errorf("%s: err %v, done %v", doc, err, e.a.done("id-1", "network"))
 		}
 	}
 }
@@ -207,6 +257,41 @@ func TestNetworkRetriedWhenItsRecordFails(t *testing.T) {
 	}
 	if err := e.a.Apply(context.Background(), netData("id-1", netDoc)); err != nil || !e.hostnameIf() {
 		t.Errorf("second boot: never applied: %v", err)
+	}
+}
+
+// A document that cannot be used, refused by the parser or not read at all,
+// fails the step only where it would be applied. Nothing here names a file
+// Windows cannot, so this runs everywhere.
+func TestNetworkUnusableDocumentByPlatform(t *testing.T) {
+	const bond = `{"links":[{"id":"bond0","type":"bond","ethernet_mac_address":"fa:16:3e:00:00:01"}],"networks":[]}`
+	unread := data("id-1", "")
+	unread.NetworkErr = errors.New("fetch failed")
+	for name, c := range map[string]struct {
+		d    *datasource.Data
+		want string
+	}{
+		"refused": {netData("id-1", bond), "bonds are not supported"},
+		"unread":  {unread, "fetch failed"},
+	} {
+		e := setup(t)
+		if err := e.a.Apply(context.Background(), c.d); err != nil || !e.a.done("id-1", "network") {
+			t.Errorf("%s, no network support: err %v, done %v", name, err, e.a.done("id-1", "network"))
+		}
+		if !strings.Contains(e.out.String(), c.want+"; static networking is not supported on test") {
+			t.Errorf("%s, no network support: log %q", name, e.out)
+		}
+		e = setup(t)
+		e.a.Platform.Network = &platform.NetworkOps{
+			Open: func() (platform.Kernel, error) {
+				t.Errorf("%s: kernel opened", name)
+				return netKernel{}, nil
+			},
+		}
+		err := e.a.Apply(context.Background(), c.d)
+		if err == nil || !strings.Contains(err.Error(), c.want) || e.a.done("id-1", "network") {
+			t.Errorf("%s, network support: err %v, done %v", name, err, e.a.done("id-1", "network"))
+		}
 	}
 }
 

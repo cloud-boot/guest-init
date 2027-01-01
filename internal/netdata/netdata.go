@@ -70,6 +70,9 @@ type Config struct {
 	// DroppedDNS holds the IPv6 link-local resolvers of the document, which
 	// need an interface and are not to be configured.
 	DroppedDNS []netip.Addr
+	// MoreDroppedDNS reports that there were over MaxDNS of those, so that
+	// DroppedDNS does not name them all.
+	MoreDroppedDNS bool
 }
 
 // HasVLAN reports whether some link is a VLAN.
@@ -270,8 +273,9 @@ func prefixOf(o object, addrKey, maskKey string, v6 bool) (netip.Addr, int, erro
 	return a, n, err
 }
 
-// dnsServices appends the resolvers of o's "services".
-func dnsServices(dns []netip.Addr, o object) ([]netip.Addr, error) {
+// dnsServices appends the resolvers of o's "services". It sets more when it
+// leaves a link-local one out of dns for being over the cap.
+func dnsServices(dns []netip.Addr, o object, more *bool) ([]netip.Addr, error) {
 	svcs, err := objects(o, "services", MaxNetworks*MaxDNS)
 	if err != nil {
 		return nil, err
@@ -300,6 +304,7 @@ func dnsServices(dns []netip.Addr, o object) ([]netip.Addr, error) {
 				n++
 			}
 		}
+		*more = *more || n == MaxDNS && linkLocal6(a)
 		if n == MaxDNS {
 			if linkLocal6(a) {
 				continue
@@ -326,7 +331,7 @@ var modes = map[string]struct {
 	"ipv6_dhcp":             {true, DHCPv6},
 }
 
-func routes(o object, v6 bool, self netip.Prefix, dns []netip.Addr) ([]Route, []netip.Addr, error) {
+func routes(o object, v6 bool, self netip.Prefix, dns []netip.Addr, more *bool) ([]Route, []netip.Addr, error) {
 	list, err := objects(o, "routes", MaxRoutes)
 	if err != nil {
 		return nil, nil, err
@@ -347,7 +352,7 @@ func routes(o object, v6 bool, self netip.Prefix, dns []netip.Addr) ([]Route, []
 		if !self.Contains(gw) && !(v6 && gw.IsLinkLocalUnicast()) {
 			return nil, nil, fmt.Errorf("route: gateway %s is outside %s", gw, self.Masked())
 		}
-		if dns, err = dnsServices(dns, r); err != nil {
+		if dns, err = dnsServices(dns, r, more); err != nil {
 			return nil, nil, err
 		}
 		rt := Route{Dst: netip.PrefixFrom(dst, bits).Masked(), Gw: gw}
@@ -417,7 +422,7 @@ func parse(b []byte) (*Config, error) {
 	}
 
 	var dns []netip.Addr
-	needDNS := false
+	needDNS, moreLinkLocal := false, false
 	for _, n := range nets {
 		id, err := str(n, "link")
 		if err != nil {
@@ -449,14 +454,14 @@ func parse(b []byte) (*Config, error) {
 				return nil, fmt.Errorf("network on link %q: address %s/%d refused", id, a, bits)
 			}
 			nw.Address = netip.PrefixFrom(a, bits)
-			if nw.Routes, dns, err = routes(n, m.v6, nw.Address, dns); err != nil {
+			if nw.Routes, dns, err = routes(n, m.v6, nw.Address, dns, &moreLinkLocal); err != nil {
 				return nil, fmt.Errorf("network on link %q: %w", id, err)
 			}
 		}
 		// DHCPv4 and SLAAC learn their resolvers; OpenBSD has no DHCPv6 client.
 		if m.mode == Static || m.mode == DHCPv6 {
 			needDNS = true
-			if dns, err = dnsServices(dns, n); err != nil {
+			if dns, err = dnsServices(dns, n, &moreLinkLocal); err != nil {
 				return nil, err
 			}
 		}
@@ -468,11 +473,15 @@ func parse(b []byte) (*Config, error) {
 	// Nova's global list repeats every subnet's resolvers, DHCP ones included:
 	// it is read only when a network cannot learn them.
 	if needDNS {
-		if dns, err = dnsServices(dns, top); err != nil {
+		if dns, err = dnsServices(dns, top, &moreLinkLocal); err != nil {
 			return nil, err
 		}
 	}
-	return assemble(links, parents, byID, dns)
+	c, err := assemble(links, parents, byID, dns)
+	if c != nil {
+		c.MoreDroppedDNS = moreLinkLocal
+	}
+	return c, err
 }
 
 func parseLink(k *Link, parent *string, l object) error {
