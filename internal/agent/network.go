@@ -54,6 +54,11 @@ func (a *Agent) network(ctx context.Context, d *datasource.Data) error {
 		return nil
 	}
 	c, err := netdata.Parse(d.NetworkData)
+	// A document that could never be applied here must not fail every boot.
+	if err != nil && a.Platform.Network == nil {
+		a.logf("network: %v; static networking is not supported on %s", err, a.Platform.Name)
+		return nil
+	}
 	if err != nil || c == nil {
 		return err
 	}
